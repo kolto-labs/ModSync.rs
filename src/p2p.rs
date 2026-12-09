@@ -4670,6 +4670,13 @@ fn epoch_secs_now() -> u64 {
         .as_secs()
 }
 
+// How long a peer download waits for its first peer before giving up. Trackers and DHT
+// answer slowly when a whole guide starts at once: on a full K1/K2 fetch the first peer
+// arrived after up to ~72 s, so a shorter wait drops files the seeders do hold.
+const CLEARNET_ZERO_PEER_TIMEOUT_SECS: u64 = 90;
+const I2P_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
+const SOCKS5_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
+
 fn env_timeout_secs(name: &str, default_secs: u64) -> Duration {
     let secs = std::env::var(name)
         .ok()
@@ -5124,7 +5131,10 @@ impl CascadePeerSession {
         cancelled: &AtomicBool,
         on: &mut dyn FnMut(PeerProgress),
     ) -> Result<(f64, Option<SocketAddr>)> {
-        let zero_peer_timeout = env_timeout_secs("MODSYNC_CLEARNET_ZERO_PEER_TIMEOUT_SECS", 12);
+        let zero_peer_timeout = env_timeout_secs(
+            "MODSYNC_CLEARNET_ZERO_PEER_TIMEOUT_SECS",
+            CLEARNET_ZERO_PEER_TIMEOUT_SECS,
+        );
         let stall_timeout = Duration::from_secs(60);
         let http_trk = http_trackers(magnet.all_trackers.iter().cloned());
         let all_trk = magnet.all_trackers.clone();
@@ -5171,7 +5181,10 @@ impl CascadePeerSession {
         cancelled: &AtomicBool,
         on: &mut dyn FnMut(PeerProgress),
     ) -> Result<(f64, Option<SocketAddr>)> {
-        let zero_peer_timeout = env_timeout_secs("MODSYNC_I2P_ZERO_PEER_TIMEOUT_SECS", 25);
+        let zero_peer_timeout = env_timeout_secs(
+            "MODSYNC_I2P_ZERO_PEER_TIMEOUT_SECS",
+            I2P_ZERO_PEER_TIMEOUT_SECS,
+        );
         let stall_timeout = Duration::from_secs(120);
         let info_hash = magnet.info_hash.clone();
 
@@ -5230,7 +5243,10 @@ impl CascadePeerSession {
         pool.max_attempts = 4;
         pool.connect_timeout = Duration::from_secs(3);
 
-        let zero_peer_timeout = env_timeout_secs("MODSYNC_SOCKS5_ZERO_PEER_TIMEOUT_SECS", 25);
+        let zero_peer_timeout = env_timeout_secs(
+            "MODSYNC_SOCKS5_ZERO_PEER_TIMEOUT_SECS",
+            SOCKS5_ZERO_PEER_TIMEOUT_SECS,
+        );
         let stall_timeout = Duration::from_secs(60);
 
         let connect_start = std::time::Instant::now();
@@ -6101,5 +6117,30 @@ mod tests {
             ledger.reserve("ih", Path::new("/other/a.zip")),
             SeedReservation::Reserved
         ));
+    }
+}
+
+#[cfg(test)]
+mod zero_peer_timeout_tests {
+    use super::*;
+
+    #[test]
+    fn defaults_cover_observed_first_peer_latency() {
+        // Slowest first peer seen on a full-guide fetch was ~72 s.
+        for default in [
+            CLEARNET_ZERO_PEER_TIMEOUT_SECS,
+            I2P_ZERO_PEER_TIMEOUT_SECS,
+            SOCKS5_ZERO_PEER_TIMEOUT_SECS,
+        ] {
+            assert!(
+                default >= 75,
+                "zero-peer default {default}s is below observed latency"
+            );
+        }
+        let unset = "MODSYNC_TEST_UNSET_ZERO_PEER_TIMEOUT_SECS";
+        assert_eq!(
+            env_timeout_secs(unset, CLEARNET_ZERO_PEER_TIMEOUT_SECS),
+            Duration::from_secs(CLEARNET_ZERO_PEER_TIMEOUT_SECS)
+        );
     }
 }
