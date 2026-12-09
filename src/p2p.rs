@@ -4676,6 +4676,9 @@ fn epoch_secs_now() -> u64 {
 const CLEARNET_ZERO_PEER_TIMEOUT_SECS: u64 = 90;
 const I2P_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
 const SOCKS5_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
+// Stalls in a row, with no file ever delivered, before a tier is treated as blocked.
+// One per download worker: a cold start can stall that many slow swarms at once.
+const STALLS_BEFORE_COOLDOWN: u32 = 16;
 
 fn env_timeout_secs(name: &str, default_secs: u64) -> Duration {
     let secs = std::env::var(name)
@@ -4831,20 +4834,25 @@ impl TransportHealthStore {
         self.persist_locked(&guard);
     }
 
-    /// One torrent whose peers never answered says nothing about a transport that has
-    /// already delivered a file; cooling the tier down would push every other download
-    /// in the guide off it. Stalls only count against a tier that has never worked.
+    /// One torrent whose peers never answered says little about the transport: the
+    /// slowest swarms stall first, often before any download has finished. Cooling the
+    /// tier down would push every other download in the guide off it. A stall never
+    /// cools down a tier that has delivered a file, and only a long run of stalls with
+    /// no success ever (a transport that is likely blocked) cools down one that has not.
     pub fn record_stall(&self, tier: TransportTier) {
-        let proven = self
-            .data
-            .lock()
-            .unwrap()
-            .tiers
-            .get(tier.as_str())
-            .is_some_and(|health| health.successes > 0);
-        if !proven {
-            self.record_failure(tier);
+        let mut guard = self.data.lock().unwrap();
+        let entry = guard.tiers.entry(tier.as_str().to_owned()).or_default();
+        if entry.successes > 0 {
+            return;
         }
+        if entry.consecutive_failures.saturating_add(1) < STALLS_BEFORE_COOLDOWN {
+            entry.failures = entry.failures.saturating_add(1);
+            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
+            self.persist_locked(&guard);
+            return;
+        }
+        drop(guard);
+        self.record_failure(tier);
     }
 
     pub fn record_failure(&self, tier: TransportTier) {
@@ -6195,9 +6203,25 @@ mod stall_health_tests {
     }
 
     #[test]
-    fn stalls_on_a_transport_that_never_worked_still_cool_it_down() {
+    fn slow_swarms_at_cold_start_do_not_cool_down_the_transport() {
         let health = TransportHealthStore::open(None);
-        health.record_stall(TransportTier::ClearnetOutbound);
+        for _ in 1..STALLS_BEFORE_COOLDOWN {
+            health.record_stall(TransportTier::ClearnetOutbound);
+        }
+        assert!(
+            health
+                .plan_tiers(true)
+                .contains(&TransportTier::ClearnetOutbound),
+            "a few slow swarms before the first success must not take the tier away"
+        );
+    }
+
+    #[test]
+    fn a_long_run_of_stalls_on_a_transport_that_never_worked_cools_it_down() {
+        let health = TransportHealthStore::open(None);
+        for _ in 0..STALLS_BEFORE_COOLDOWN {
+            health.record_stall(TransportTier::ClearnetOutbound);
+        }
         assert!(
             !health
                 .plan_tiers(true)
