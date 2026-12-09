@@ -1412,11 +1412,27 @@ class AutomationClientTests(unittest.TestCase):
         self.assertIsNone(client._sock)
 
 
+def live_gui_binary():
+    """MODSYNC_GUI_BIN, else the debug build under $CARGO_TARGET_DIR, else under <repo>/target."""
+    explicit = os.environ.get("MODSYNC_GUI_BIN")
+    if explicit:
+        return Path(explicit) if Path(explicit).is_file() else None
+    name = "modsync-gui.exe" if os.name == "nt" else "modsync-gui"
+    repo = Path(__file__).resolve().parents[2]
+    candidates = []
+    if os.environ.get("CARGO_TARGET_DIR"):
+        candidates.append(Path(os.environ["CARGO_TARGET_DIR"]) / "debug" / name)
+    candidates.append(repo / "target" / "debug" / name)
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
 class LiveBridgeTests(unittest.TestCase):
-    def test_live_xvfb_egui_dispatch(self):
-        binary = os.environ.get("MODSYNC_GUI_BIN")
-        if not shutil.which("Xvfb") or not binary or not Path(binary).is_file():
-            self.skipTest("Xvfb or MODSYNC_GUI_BIN is absent")
+    @contextlib.contextmanager
+    def live_gui(self):
+        """Runs the real GUI under Xvfb and yields its automation socket path."""
+        binary = live_gui_binary()
+        if not shutil.which("Xvfb") or binary is None:
+            self.skipTest("Xvfb or the modsync-gui binary is absent")
         with tempfile.TemporaryDirectory(prefix="ms-live-") as temporary:
             root = Path(temporary)
             (root / "settings").mkdir(mode=0o700)
@@ -1431,39 +1447,21 @@ class LiveBridgeTests(unittest.TestCase):
                     display = os.read(read_fd, 64).decode().strip()
                     environment = dict(os.environ, DISPLAY=":" + display, LIBGL_ALWAYS_SOFTWARE="1",
                                        XDG_CONFIG_HOME=str(root / "config"), XDG_DATA_HOME=str(root / "data"))
-                    process = subprocess.Popen([binary, "--automation-socket", str(root / "a.sock"),
+                    process = subprocess.Popen([str(binary), "--automation-socket", str(root / "a.sock"),
                                                 "--settings-dir", str(root / "settings")],
                                                env=environment, stdout=glog, stderr=glog, start_new_session=True)
+
+                    def gui_alive():
+                        # modsync-gui is a launcher that execs its sibling `modsync`; surface why it exited.
+                        if process.poll() is not None:
+                            glog.flush()
+                            glog.seek(0)
+                            raise AssertionError(f"modsync-gui exited ({process.returncode}) before the bridge "
+                                                 f"started:\n{glog.read()[-4000:]}")
+
+                    self.gui_alive = gui_alive
                     try:
-                        client = gui_rust.AutomationClient(root / "a.sock", timeout=15)
-                        try:
-                            self.assertTrue(client.connect(time.monotonic() + 30), "bridge did not start")
-                            target = "nav.summary"
-                            deadline = time.monotonic() + 30
-                            while True:
-                                state = client.snapshot()
-                                if "first_run_telemetry" in state["modals"]:
-                                    control = gui_rust.control_entry(state, "modal.telemetry.keep_off")
-                                    if control and control["enabled"]:
-                                        dismissed = client.click("modal.telemetry.keep_off")
-                                        self.assertTrue(dismissed["ok"], dismissed.get("error"))
-                                    self.assertLess(time.monotonic(), deadline, str(state))
-                                    time.sleep(0.05)
-                                    continue
-                                before = gui_rust.control_entry(state, target)
-                                if before and before["enabled"]:
-                                    break
-                                self.assertLess(time.monotonic(), deadline, str(state))
-                                time.sleep(0.05)
-                            self.assertTrue(client.scroll_into_view(target)["ok"])
-                            reply = client.click(target)
-                            self.assertTrue(reply["ok"], reply.get("error"))
-                            self.assertEqual(reply["snapshot"]["page"], 1)
-                            self.assertTrue(reply["snapshot"]["utility"])
-                            self.assertGreater(reply["snapshot"]["frame"], state["frame"])
-                            print("LIVE Xvfb PASS: Rust semantic snapshot, scroll_into_view, click nav.summary, egui utility page changed")
-                        finally:
-                            client.close()
+                        yield root / "a.sock"
                     finally:
                         import signal
                         os.killpg(process.pid, signal.SIGTERM)
@@ -1475,6 +1473,66 @@ class LiveBridgeTests(unittest.TestCase):
                     os.close(read_fd)
                     xvfb.terminate()
                     xvfb.wait(timeout=15)
+
+    def test_live_xvfb_egui_dispatch(self):
+        with self.live_gui() as socket_path:
+            client = gui_rust.AutomationClient(socket_path, timeout=15)
+            try:
+                self.assertTrue(client.connect(time.monotonic() + 30, check=self.gui_alive), "bridge did not start")
+                target = "nav.summary"
+                deadline = time.monotonic() + 30
+                while True:
+                    state = client.snapshot()
+                    if "first_run_telemetry" in state["modals"]:
+                        control = gui_rust.control_entry(state, "modal.telemetry.keep_off")
+                        if control and control["enabled"]:
+                            dismissed = client.click("modal.telemetry.keep_off")
+                            self.assertTrue(dismissed["ok"], dismissed.get("error"))
+                        self.assertLess(time.monotonic(), deadline, str(state))
+                        time.sleep(0.05)
+                        continue
+                    before = gui_rust.control_entry(state, target)
+                    if before and before["enabled"]:
+                        break
+                    self.assertLess(time.monotonic(), deadline, str(state))
+                    time.sleep(0.05)
+                self.assertTrue(client.scroll_into_view(target)["ok"])
+                reply = client.click(target)
+                self.assertTrue(reply["ok"], reply.get("error"))
+                self.assertEqual(reply["snapshot"]["page"], 1)
+                self.assertTrue(reply["snapshot"]["utility"])
+                self.assertGreater(reply["snapshot"]["frame"], state["frame"])
+                print("LIVE Xvfb PASS: Rust semantic snapshot, scroll_into_view, click nav.summary, egui utility page changed")
+            finally:
+                client.close()
+
+    def test_live_idle_connection_does_not_block_next_client(self):
+        if not hasattr(socket, "AF_UNIX"):
+            self.skipTest("Unix socket bridge only")
+        with self.live_gui() as socket_path:
+            warmup = gui_rust.AutomationClient(socket_path, timeout=15)
+            try:
+                self.assertTrue(warmup.connect(time.monotonic() + 30, check=self.gui_alive), "bridge did not start")
+                warmup.snapshot()
+            finally:
+                warmup.close()
+            idle = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                idle.connect(str(socket_path))  # Sends nothing and stays open.
+                client = gui_rust.AutomationClient(socket_path, timeout=5)
+                try:
+                    started = time.monotonic()
+                    self.assertTrue(client.connect(started + 5), "second client could not connect")
+                    try:
+                        snapshot = client.snapshot(deadline=started + 5)
+                    except gui_rust.Blocked as error:
+                        self.fail(f"idle connection blocked the bridge: {error}")
+                    self.assertIn("frame", snapshot)
+                    self.assertLess(time.monotonic() - started, 5.5)
+                finally:
+                    client.close()
+            finally:
+                idle.close()
 
 
 class FakeBridgeClient:
