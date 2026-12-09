@@ -4831,6 +4831,22 @@ impl TransportHealthStore {
         self.persist_locked(&guard);
     }
 
+    /// One torrent whose peers never answered says nothing about a transport that has
+    /// already delivered a file; cooling the tier down would push every other download
+    /// in the guide off it. Stalls only count against a tier that has never worked.
+    pub fn record_stall(&self, tier: TransportTier) {
+        let proven = self
+            .data
+            .lock()
+            .unwrap()
+            .tiers
+            .get(tier.as_str())
+            .is_some_and(|health| health.successes > 0);
+        if !proven {
+            self.record_failure(tier);
+        }
+    }
+
     pub fn record_failure(&self, tier: TransportTier) {
         let now = epoch_secs_now();
         let mut guard = self.data.lock().unwrap();
@@ -5110,7 +5126,17 @@ impl CascadePeerSession {
                     if cancelled.load(Ordering::Relaxed) {
                         return Err(error);
                     }
-                    self.health.record_failure(tier);
+                    let stalled = error.chain().any(|cause| {
+                        matches!(
+                            cause.downcast_ref::<PeerUnavailable>(),
+                            Some(PeerUnavailable::Stalled)
+                        )
+                    });
+                    if stalled {
+                        self.health.record_stall(tier);
+                    } else {
+                        self.health.record_failure(tier);
+                    }
                     last_error = Some(error);
                 }
             }
@@ -6141,6 +6167,41 @@ mod zero_peer_timeout_tests {
         assert_eq!(
             env_timeout_secs(unset, CLEARNET_ZERO_PEER_TIMEOUT_SECS),
             Duration::from_secs(CLEARNET_ZERO_PEER_TIMEOUT_SECS)
+        );
+    }
+}
+
+#[cfg(test)]
+mod stall_health_tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_torrent_does_not_cool_down_a_working_transport() {
+        let health = TransportHealthStore::open(None);
+        health.record_success(
+            TransportTier::ClearnetOutbound,
+            1024,
+            Duration::from_secs(1),
+            10.0,
+            None,
+        );
+        health.record_stall(TransportTier::ClearnetOutbound);
+        assert!(
+            health
+                .plan_tiers(true)
+                .contains(&TransportTier::ClearnetOutbound),
+            "one slow swarm must not take the direct tier away from every other download"
+        );
+    }
+
+    #[test]
+    fn stalls_on_a_transport_that_never_worked_still_cool_it_down() {
+        let health = TransportHealthStore::open(None);
+        health.record_stall(TransportTier::ClearnetOutbound);
+        assert!(
+            !health
+                .plan_tiers(true)
+                .contains(&TransportTier::ClearnetOutbound)
         );
     }
 }
