@@ -1450,6 +1450,16 @@ class LiveBridgeTests(unittest.TestCase):
                     process = subprocess.Popen([str(binary), "--automation-socket", str(root / "a.sock"),
                                                 "--settings-dir", str(root / "settings")],
                                                env=environment, stdout=glog, stderr=glog, start_new_session=True)
+
+                    def gui_alive():
+                        # modsync-gui is a launcher that execs its sibling `modsync`; surface why it exited.
+                        if process.poll() is not None:
+                            glog.flush()
+                            glog.seek(0)
+                            raise AssertionError(f"modsync-gui exited ({process.returncode}) before the bridge "
+                                                 f"started:\n{glog.read()[-4000:]}")
+
+                    self.gui_alive = gui_alive
                     try:
                         yield root / "a.sock"
                     finally:
@@ -1468,7 +1478,7 @@ class LiveBridgeTests(unittest.TestCase):
         with self.live_gui() as socket_path:
             client = gui_rust.AutomationClient(socket_path, timeout=15)
             try:
-                self.assertTrue(client.connect(time.monotonic() + 30), "bridge did not start")
+                self.assertTrue(client.connect(time.monotonic() + 30, check=self.gui_alive), "bridge did not start")
                 target = "nav.summary"
                 deadline = time.monotonic() + 30
                 while True:
@@ -1502,7 +1512,7 @@ class LiveBridgeTests(unittest.TestCase):
         with self.live_gui() as socket_path:
             warmup = gui_rust.AutomationClient(socket_path, timeout=15)
             try:
-                self.assertTrue(warmup.connect(time.monotonic() + 30), "bridge did not start")
+                self.assertTrue(warmup.connect(time.monotonic() + 30, check=self.gui_alive), "bridge did not start")
                 warmup.snapshot()
             finally:
                 warmup.close()
