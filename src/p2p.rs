@@ -5516,17 +5516,173 @@ pub(crate) struct SeedEngine {
     trackers: Vec<String>,
     all_trackers: Vec<String>,
     encrypted_only: bool,
-    active: Mutex<BTreeMap<String, ActiveSeedTorrent>>,
-}
-
-struct ActiveSeedTorrent {
-    seed: SeedHandle,
-    leases: Vec<Arc<Mutex<u64>>>,
+    active: Mutex<SeedLedger<Arc<librqbit::ManagedTorrent>>>,
 }
 
 struct SeedUploadAccounting {
     observed: u64,
     owner: Arc<Mutex<u64>>,
+}
+
+impl SeedUploadAccounting {
+    /// Credits upload bytes seen since the last settlement to the current owner lease.
+    fn settle(&mut self, uploaded_now: u64) {
+        let mut owner = self.owner.lock().unwrap();
+        *owner = owner.saturating_add(uploaded_now.saturating_sub(self.observed));
+        drop(owner);
+        self.observed = uploaded_now;
+    }
+}
+
+/// Lease and ownership bookkeeping for `SeedEngine`, one slot per info_hash identity.
+/// Generic over the torrent handle so it carries no librqbit dependency.
+struct SeedLedger<H> {
+    slots: BTreeMap<String, SeedSlot<H>>,
+}
+
+enum SeedSlot<H> {
+    /// An add is in progress outside the ledger lock; nobody else may add this identity.
+    Pending,
+    Active(ActiveSeed<H>),
+}
+
+struct ActiveSeed<H> {
+    handle: H,
+    /// The archive the torrent's storage reads. Leases are only shared for this path.
+    archive: PathBuf,
+    accounting: Arc<Mutex<SeedUploadAccounting>>,
+    leases: Vec<Arc<Mutex<u64>>>,
+}
+
+/// A lease on a published torrent: the handle, the shared accounting, and this lease's credit.
+struct SeedLease<H> {
+    handle: H,
+    accounting: Arc<Mutex<SeedUploadAccounting>>,
+    credited: Arc<Mutex<u64>>,
+}
+
+enum SeedReservation<H> {
+    /// The identity is now `Pending`; the caller must add, then `publish` or `rollback`.
+    Reserved,
+    /// The identity is already seeded from the same archive; a new lease was taken.
+    Joined(SeedLease<H>),
+    /// Another add for this identity is in progress.
+    Busy,
+    /// The identity is seeded from a different archive path; sharing it would serve the
+    /// other record's file after that record goes away.
+    OtherArchive,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SeedRelease<H> {
+    /// The lease was not held (already released, or never published).
+    NotLeased,
+    /// Other leases remain; the torrent stays up.
+    Kept,
+    /// That was the last lease; the slot is gone and the caller must delete the torrent.
+    Last(H),
+}
+
+impl<H: Clone> SeedLedger<H> {
+    fn new() -> Self {
+        Self {
+            slots: BTreeMap::new(),
+        }
+    }
+
+    fn reserve(&mut self, identity: &str, archive: &Path) -> SeedReservation<H> {
+        match self.slots.get_mut(identity) {
+            None => {
+                self.slots.insert(identity.to_owned(), SeedSlot::Pending);
+                SeedReservation::Reserved
+            }
+            Some(SeedSlot::Pending) => SeedReservation::Busy,
+            Some(SeedSlot::Active(active)) if active.archive != archive => {
+                SeedReservation::OtherArchive
+            }
+            Some(SeedSlot::Active(active)) => {
+                let credited = Arc::new(Mutex::new(0));
+                active.leases.push(credited.clone());
+                SeedReservation::Joined(SeedLease {
+                    handle: active.handle.clone(),
+                    accounting: active.accounting.clone(),
+                    credited,
+                })
+            }
+        }
+    }
+
+    /// Turns this identity's `Pending` reservation into a published torrent with one lease.
+    fn publish(&mut self, identity: &str, handle: H, archive: PathBuf) -> SeedLease<H> {
+        let credited = Arc::new(Mutex::new(0));
+        let accounting = Arc::new(Mutex::new(SeedUploadAccounting {
+            observed: 0,
+            owner: credited.clone(),
+        }));
+        debug_assert!(matches!(self.slots.get(identity), Some(SeedSlot::Pending)));
+        self.slots.insert(
+            identity.to_owned(),
+            SeedSlot::Active(ActiveSeed {
+                handle: handle.clone(),
+                archive,
+                accounting: accounting.clone(),
+                leases: vec![credited.clone()],
+            }),
+        );
+        SeedLease {
+            handle,
+            accounting,
+            credited,
+        }
+    }
+
+    /// Drops this identity's reservation if it is still `Pending`.
+    fn rollback(&mut self, identity: &str) {
+        if matches!(self.slots.get(identity), Some(SeedSlot::Pending)) {
+            self.slots.remove(identity);
+        }
+    }
+
+    /// Releases one lease. Callers settle upload bytes first; if the released lease owned
+    /// the accounting, ownership moves to the next remaining lease.
+    fn release(&mut self, identity: &str, credited: &Arc<Mutex<u64>>) -> SeedRelease<H> {
+        let Some(SeedSlot::Active(active)) = self.slots.get_mut(identity) else {
+            return SeedRelease::NotLeased;
+        };
+        let Some(index) = active
+            .leases
+            .iter()
+            .position(|lease| Arc::ptr_eq(lease, credited))
+        else {
+            return SeedRelease::NotLeased;
+        };
+        active.leases.remove(index);
+        if let Some(next) = active.leases.first() {
+            let mut accounting = active.accounting.lock().unwrap();
+            if Arc::ptr_eq(&accounting.owner, credited) {
+                accounting.owner = next.clone();
+            }
+            return SeedRelease::Kept;
+        }
+        match self.slots.remove(identity) {
+            Some(SeedSlot::Active(active)) => SeedRelease::Last(active.handle),
+            _ => SeedRelease::NotLeased,
+        }
+    }
+}
+
+/// Rolls a `Pending` reservation back unless the add published it (covers errors and panics).
+struct SeedReservationGuard<'a, H: Clone> {
+    ledger: &'a Mutex<SeedLedger<H>>,
+    identity: &'a str,
+}
+
+impl<H: Clone> Drop for SeedReservationGuard<'_, H> {
+    fn drop(&mut self) {
+        if let Ok(mut ledger) = self.ledger.lock() {
+            ledger.rollback(self.identity);
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -5540,12 +5696,8 @@ pub(crate) struct SeedHandle {
 impl SeedHandle {
     pub(crate) fn uploaded_bytes(&self) -> u64 {
         let mut accounted = self.accounting.lock().unwrap();
-        let now = self.handle.stats().uploaded_bytes;
-        {
-            let mut owner = accounted.owner.lock().unwrap();
-            *owner = owner.saturating_add(now.saturating_sub(accounted.observed));
-        }
-        accounted.observed = now;
+        accounted.settle(self.handle.stats().uploaded_bytes);
+        drop(accounted);
         *self.credited.lock().unwrap()
     }
 
@@ -5598,7 +5750,7 @@ impl SeedEngine {
                 trackers: policy.trackers.clone(),
                 all_trackers: policy.trackers.clone(),
                 encrypted_only: false,
-                active: Mutex::new(BTreeMap::new()),
+                active: Mutex::new(SeedLedger::new()),
             });
         }
 
@@ -5643,7 +5795,7 @@ impl SeedEngine {
                 trackers: started.2,
                 all_trackers: policy.all_trackers.clone(),
                 encrypted_only: started.3,
-                active: Mutex::new(BTreeMap::new()),
+                active: Mutex::new(SeedLedger::new()),
             });
         }
 
@@ -5665,7 +5817,7 @@ impl SeedEngine {
             trackers: policy.all_trackers.clone(),
             all_trackers: policy.all_trackers.clone(),
             encrypted_only: false,
-            active: Mutex::new(BTreeMap::new()),
+            active: Mutex::new(SeedLedger::new()),
         })
     }
 
@@ -5678,24 +5830,34 @@ impl SeedEngine {
         extra_peers: &[SocketAddr],
         cancelled: &AtomicBool,
     ) -> Result<Option<SeedHandle>> {
-        let mut active = self.active.lock().unwrap();
         let identity = info_hash.to_ascii_lowercase();
-        if let Some(existing) = active.get_mut(&identity) {
-            let mut lease = existing.seed.clone();
-            lease.credited = Arc::new(Mutex::new(0));
-            existing.leases.push(lease.credited.clone());
-            return Ok(Some(lease));
+        // Reserve under the lock, then add without it: the add can take minutes.
+        let reservation = self
+            .active
+            .lock()
+            .unwrap()
+            .reserve(&identity, &archive_path);
+        match reservation {
+            SeedReservation::Reserved => {}
+            SeedReservation::Joined(lease) => return Ok(Some(self.seed_handle(&identity, lease))),
+            // Another add for this info_hash is running, or it is seeded from a different
+            // archive. Skip; the caller defers the record and retries later.
+            SeedReservation::Busy | SeedReservation::OtherArchive => return Ok(None),
         }
+        let _reservation = SeedReservationGuard {
+            ledger: &self.active,
+            identity: &identity,
+        };
         let cipher = resolve_stream_cipher(info_hash, sha256, Some(&checked.name))?;
         if self.encrypted_only && cipher.is_none() {
             return Ok(None);
         }
-        let storage = librqbit::storage::StorageFactoryExt::boxed(ReadOnlyFileStorageFactory::new(
-            archive_path,
+        let storage = ReadOnlyFileStorageFactory::new(
+            archive_path.clone(),
             checked.length,
             cipher,
             self.fd_pool.clone(),
-        ));
+        );
         let folder = self.session_root.path().to_string_lossy().into_owned();
         let trackers = self.trackers.clone();
         let all_trk = self.all_trackers.clone();
@@ -5709,21 +5871,30 @@ impl SeedEngine {
                 let udp = announce_udp_trackers_connected(&all_trk, &ih_owned, 0).await;
                 init_peers.extend(udp);
             }
-            let added = self
-                .session
-                .add_torrent(
-                    AddTorrent::from_bytes(checked.torrent),
+            let add = || {
+                self.session.add_torrent(
+                    AddTorrent::from_bytes(checked.torrent.clone()),
                     Some(librqbit::AddTorrentOptions {
                         paused: true,
                         overwrite: true,
-                        output_folder: Some(folder),
-                        trackers: (!trackers.is_empty()).then_some(trackers),
-                        storage_factory: Some(storage),
-                        initial_peers: (!init_peers.is_empty()).then_some(init_peers),
+                        output_folder: Some(folder.clone()),
+                        trackers: (!trackers.is_empty()).then(|| trackers.clone()),
+                        storage_factory: Some(librqbit::storage::StorageFactoryExt::boxed(
+                            storage.clone(),
+                        )),
+                        initial_peers: (!init_peers.is_empty()).then(|| init_peers.clone()),
                         ..Default::default()
                     }),
                 )
-                .await?;
+            };
+            let mut added = add().await?;
+            if let librqbit::AddTorrentResponse::AlreadyManaged(id, _) = added {
+                // We hold this info_hash's reservation, so no lease owns this torrent: it
+                // is left over from a delete that failed. Drop it and add fresh, so the
+                // storage reads this record's archive.
+                let _ = self.session.delete(id.into(), false).await;
+                added = add().await?;
+            }
             let added = match added {
                 librqbit::AddTorrentResponse::Added(_, handle) => handle,
                 librqbit::AddTorrentResponse::AlreadyManaged(_, _) => {
@@ -5756,50 +5927,42 @@ impl SeedEngine {
             self.session.unpause(&added).await?;
             Ok::<_, anyhow::Error>(added)
         })?;
-        let credited = Arc::new(Mutex::new(0));
-        let seed = SeedHandle {
-            handle,
-            info_hash: identity.clone(),
-            accounting: Arc::new(Mutex::new(SeedUploadAccounting {
-                observed: 0,
-                owner: credited.clone(),
-            })),
-            credited,
-        };
-        active.insert(
-            identity,
-            ActiveSeedTorrent {
-                seed: seed.clone(),
-                leases: vec![seed.credited.clone()],
-            },
-        );
-        Ok(Some(seed))
+        // Re-take the lock only to publish; `_reservation` then finds the slot active.
+        let lease = self
+            .active
+            .lock()
+            .unwrap()
+            .publish(&identity, handle, archive_path);
+        Ok(Some(self.seed_handle(&identity, lease)))
+    }
+
+    fn seed_handle(
+        &self,
+        identity: &str,
+        lease: SeedLease<Arc<librqbit::ManagedTorrent>>,
+    ) -> SeedHandle {
+        SeedHandle {
+            handle: lease.handle,
+            info_hash: identity.to_owned(),
+            accounting: lease.accounting,
+            credited: lease.credited,
+        }
     }
 
     pub(crate) fn remove(&self, seed: &SeedHandle) {
-        let mut active = self.active.lock().unwrap();
-        let Some(entry) = active.get_mut(&seed.info_hash) else {
-            return;
-        };
-        let Some(index) = entry
-            .leases
-            .iter()
-            .position(|lease| Arc::ptr_eq(lease, &seed.credited))
-        else {
-            return;
-        };
-        // Settle all bytes against the current owner before transferring ownership.
+        // Settle all bytes against the current owner before ownership can move.
         seed.uploaded_bytes();
-        entry.leases.remove(index);
-        if let Some(next) = entry.leases.first() {
-            let mut accounting = seed.accounting.lock().unwrap();
-            if Arc::ptr_eq(&accounting.owner, &seed.credited) {
-                accounting.owner = next.clone();
-            }
-        } else {
-            active.remove(&seed.info_hash);
-            let id = seed.handle.id();
-            let _ = self.runtime.block_on(self.session.delete(id.into(), false));
+        let released = self
+            .active
+            .lock()
+            .unwrap()
+            .release(&seed.info_hash, &seed.credited);
+        if let SeedRelease::Last(handle) = released {
+            // Outside the lock. If this delete fails, the next add of this info_hash meets
+            // `AlreadyManaged` and replaces the leftover torrent.
+            let _ = self
+                .runtime
+                .block_on(self.session.delete(handle.id().into(), false));
         }
     }
 
@@ -5849,5 +6012,94 @@ mod tests {
         assert_eq!(only_file(root.path()).unwrap(), root.path().join("one.zip"));
         std::fs::write(root.path().join("two.zip"), b"two").unwrap();
         assert!(only_file(root.path()).is_err());
+    }
+
+    fn joined<H>(reservation: SeedReservation<H>) -> SeedLease<H> {
+        match reservation {
+            SeedReservation::Joined(lease) => lease,
+            _ => panic!("expected to join the active torrent"),
+        }
+    }
+
+    #[test]
+    fn seed_ledger_releasing_first_lease_keeps_torrent_and_moves_credit() {
+        let archive = Path::new("/mods/a.zip");
+        let mut ledger = SeedLedger::<u32>::new();
+        assert!(matches!(
+            ledger.reserve("ih", archive),
+            SeedReservation::Reserved
+        ));
+        let first = ledger.publish("ih", 7, archive.to_path_buf());
+        let second = joined(ledger.reserve("ih", archive));
+        assert_eq!(second.handle, 7);
+
+        first.accounting.lock().unwrap().settle(100);
+        assert_eq!(ledger.release("ih", &first.credited), SeedRelease::Kept);
+        second.accounting.lock().unwrap().settle(150);
+
+        assert_eq!(*first.credited.lock().unwrap(), 100);
+        assert_eq!(*second.credited.lock().unwrap(), 50);
+        assert_eq!(
+            ledger.release("ih", &first.credited),
+            SeedRelease::NotLeased
+        );
+        assert_eq!(ledger.release("ih", &second.credited), SeedRelease::Last(7));
+        assert!(matches!(
+            ledger.reserve("ih", archive),
+            SeedReservation::Reserved
+        ));
+    }
+
+    #[test]
+    fn seed_ledger_pending_reservation_blocks_a_second_add() {
+        let archive = Path::new("/mods/a.zip");
+        let ledger = Mutex::new(SeedLedger::<u32>::new());
+        assert!(matches!(
+            ledger.lock().unwrap().reserve("ih", archive),
+            SeedReservation::Reserved
+        ));
+        assert!(matches!(
+            ledger.lock().unwrap().reserve("ih", archive),
+            SeedReservation::Busy
+        ));
+        // A failed add drops its guard, which frees the identity for a later add.
+        drop(SeedReservationGuard {
+            ledger: &ledger,
+            identity: "ih",
+        });
+        assert!(matches!(
+            ledger.lock().unwrap().reserve("ih", archive),
+            SeedReservation::Reserved
+        ));
+        // After publishing, the guard leaves the active torrent in place.
+        ledger
+            .lock()
+            .unwrap()
+            .publish("ih", 3, archive.to_path_buf());
+        drop(SeedReservationGuard {
+            ledger: &ledger,
+            identity: "ih",
+        });
+        assert_eq!(
+            joined(ledger.lock().unwrap().reserve("ih", archive)).handle,
+            3
+        );
+    }
+
+    #[test]
+    fn seed_ledger_refuses_to_share_a_torrent_across_archive_paths() {
+        let mut ledger = SeedLedger::<u32>::new();
+        ledger.reserve("ih", Path::new("/mods/a.zip"));
+        let first = ledger.publish("ih", 1, PathBuf::from("/mods/a.zip"));
+        assert!(matches!(
+            ledger.reserve("ih", Path::new("/other/a.zip")),
+            SeedReservation::OtherArchive
+        ));
+        // Once the first record's torrent is gone, the other archive gets its own torrent.
+        assert_eq!(ledger.release("ih", &first.credited), SeedRelease::Last(1));
+        assert!(matches!(
+            ledger.reserve("ih", Path::new("/other/a.zip")),
+            SeedReservation::Reserved
+        ));
     }
 }
