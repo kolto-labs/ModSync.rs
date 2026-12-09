@@ -9,7 +9,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -549,46 +549,93 @@ impl Drop for Bridge {
     }
 }
 
-fn handle_client_stream<R: Read, W: Write>(
-    reader: R,
-    mut writer: W,
-    tx: &Sender<Envelope>,
-    repaint_slot: &Mutex<Option<egui::Context>>,
-    stop: &AtomicBool,
-    token: Option<&str>,
-) {
-    let mut reader = BufReader::new(reader);
-    let mut line = String::new();
-    loop {
+/// Largest request line, in bytes, that the bridge accepts.
+const MAX_REQUEST_BYTES: usize = 65_536;
+/// How long a fresh connection may take to send its first complete, authenticated line.
+const FIRST_LINE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Writes `line` plus a newline in full, retrying the socket's write timeouts until done or `stop` is set.
+fn send_line<W: Write>(writer: &mut W, line: &str, stop: &AtomicBool) -> bool {
+    let mut bytes = Vec::with_capacity(line.len() + 1);
+    bytes.extend_from_slice(line.as_bytes());
+    bytes.push(b'\n');
+    let mut written = 0;
+    while written < bytes.len() {
         if stop.load(Ordering::Acquire) {
-            break;
+            return false;
         }
-        let read = match (&mut reader)
-            .take((65_536 - line.len()) as u64)
-            .read_line(&mut line)
-        {
-            Ok(0) => break,
-            Ok(n) => n,
+        match writer.write(&bytes[written..]) {
+            Ok(0) => return false,
+            Ok(n) => written += n,
             Err(err)
                 if matches!(
                     err.kind(),
                     std::io::ErrorKind::WouldBlock
                         | std::io::ErrorKind::TimedOut
                         | std::io::ErrorKind::Interrupted
-                ) =>
-            {
-                continue;
-            }
-            Err(_) => break,
-        };
-        if line.len() >= 65_536 && !line.ends_with('\n') {
-            let _ = writeln!(writer, "{{\"ok\":false,\"error\":\"request_too_large\"}}");
+                ) => {}
+            Err(_) => return false,
+        }
+    }
+    writer.flush().is_ok()
+}
+
+fn handle_client_stream<R: Read, W: Write>(
+    mut reader: R,
+    mut writer: W,
+    tx: &Sender<Envelope>,
+    repaint_slot: &Mutex<Option<egui::Context>>,
+    stop: &AtomicBool,
+    token: Option<&str>,
+) {
+    // Raw bytes so a read timeout never splits a multi-byte UTF-8 sequence; only whole lines are decoded.
+    let mut pending: Vec<u8> = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    let first_line_deadline = std::time::Instant::now() + FIRST_LINE_TIMEOUT;
+    let mut established = false;
+    loop {
+        if stop.load(Ordering::Acquire) {
             break;
         }
-        if read > 0 && !line.ends_with('\n') {
+        let Some(newline) = pending.iter().position(|byte| *byte == b'\n') else {
+            if pending.len() >= MAX_REQUEST_BYTES {
+                let _ = send_line(
+                    &mut writer,
+                    "{\"ok\":false,\"error\":\"request_too_large\"}",
+                    stop,
+                );
+                break;
+            }
+            // An idle or silent client must not hold the single-client listener.
+            if !established && std::time::Instant::now() >= first_line_deadline {
+                break;
+            }
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => pending.extend_from_slice(&chunk[..n]),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => break,
+            }
             continue;
+        };
+        if newline >= MAX_REQUEST_BYTES {
+            let _ = send_line(
+                &mut writer,
+                "{\"ok\":false,\"error\":\"request_too_large\"}",
+                stop,
+            );
+            break;
         }
-        let complete = std::mem::take(&mut line);
+        let raw: Vec<u8> = pending.drain(..=newline).collect();
+        let Ok(complete) = std::str::from_utf8(&raw) else {
+            break;
+        };
         let trimmed = complete.trim();
         if trimmed.is_empty() {
             continue;
@@ -606,11 +653,15 @@ fn handle_client_stream<R: Read, W: Write>(
                     usize::from(byte ^ supplied.as_bytes().get(index).copied().unwrap_or(0));
             }
             if difference != 0 {
-                let _ = writeln!(writer, "{{\"ok\":false,\"error\":\"unauthorized\"}}");
-                let _ = writer.flush();
+                let _ = send_line(
+                    &mut writer,
+                    "{\"ok\":false,\"error\":\"unauthorized\"}",
+                    stop,
+                );
                 break;
             }
         }
+        established = true;
         let request: Request = match serde_json::from_str(trimmed) {
             Ok(req) => req,
             Err(err) => {
@@ -618,8 +669,7 @@ fn handle_client_stream<R: Read, W: Write>(
                     "ok": false,
                     "error": format!("invalid_request:{err}"),
                 });
-                let _ = writeln!(writer, "{payload}");
-                let _ = writer.flush();
+                let _ = send_line(&mut writer, &payload.to_string(), stop);
                 continue;
             }
         };
@@ -653,14 +703,17 @@ fn handle_client_stream<R: Read, W: Write>(
         match reply {
             Ok(response) => {
                 if let Ok(encoded) = serde_json::to_string(&response)
-                    && (writeln!(writer, "{encoded}").is_err() || writer.flush().is_err())
+                    && !send_line(&mut writer, &encoded, stop)
                 {
                     break;
                 }
             }
             Err(_) => {
-                let _ = writeln!(writer, "{{\"ok\":false,\"error\":\"frame_timeout\"}}");
-                let _ = writer.flush();
+                let _ = send_line(
+                    &mut writer,
+                    "{\"ok\":false,\"error\":\"frame_timeout\"}",
+                    stop,
+                );
                 break;
             }
         }
