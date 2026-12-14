@@ -170,7 +170,7 @@ class StageInputs(unittest.TestCase):
                 stage.acquire(acq_args)
 
             self.assertEqual(len(fetch_commands), 1)
-            self.assertEqual(fetch_commands[0][fetch_commands[0].index("--workers") + 1], "16")
+            self.assertEqual(fetch_commands[0][fetch_commands[0].index("--workers") + 1], "4")
             self.assertTrue(bundle_out.is_file())
             self.assertFalse((root / "acq-work/archives").exists())
             receipt = json.loads((root / "acq-evidence/acquisition-receipt.json").read_text(encoding="utf-8"))

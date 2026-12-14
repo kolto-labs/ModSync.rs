@@ -327,7 +327,7 @@ def _verify_acquired_archives(archives_dir, restore_path, map_path, scope, guide
     return verified, restore_data, map_data
 
 
-def _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=16):
+def _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=4):
     archives_dir = work / "archives"
     archives_dir.mkdir(parents=True, exist_ok=True)
     settings_dir = work / "settings"
@@ -380,10 +380,16 @@ def _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=
     acquire_input = work / "acquire-input.json"
     contract.write_json(acquire_input, components)
     acquire_log = temp / "acquire-private.log"
-    checked([*modsync_cmd, "fetch-downloads", "--workers", str(workers), "--input", str(acquire_input),
-             "--source-dir", str(archives_dir), "--settings-dir", str(settings_dir),
-             "--progress-json", "--fomod-skip", "--non-interactive"],
-            acquire_log, env=installer_environment())
+    fetch_cmd = [
+        *modsync_cmd, "fetch-downloads", "--workers", str(workers), "--input", str(acquire_input),
+        "--source-dir", str(archives_dir), "--settings-dir", str(settings_dir),
+        "--progress-json", "--fomod-skip", "--non-interactive",
+    ]
+    try:
+        checked(fetch_cmd, acquire_log, env=installer_environment())
+    except subprocess.CalledProcessError:
+        # One retry pass recovers transient tracker/network stalls while skipping already-verified files.
+        checked(fetch_cmd, acquire_log, env=installer_environment())
     summary = None
     if acquire_log.is_file():
         for raw_line in acquire_log.read_text(encoding="utf-8", errors="replace").splitlines():
@@ -526,7 +532,7 @@ def acquire(args):
     try:
         build_descriptor = production_build_capability(args.engine, mode, temp)
         modsync_cmd = _resolve_modsync_command(args.engine, mode)
-        _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=16)
+        _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=4)
         if (scope is None or scope["requires_k1_widescreen_inputs"]) and native_k1_scope(args.guides):
             auxiliary = k1_widescreen_inputs.ensure(
                 work / "archives", work / "k1-aux", temp / "k1-native-inputs.json", remote=False)

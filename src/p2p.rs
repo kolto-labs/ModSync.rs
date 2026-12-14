@@ -808,7 +808,7 @@ pub const MIN_UPLOAD_BPS: u32 = 16 * 1024;
 pub const DEFAULT_MAX_PROXY_ATTEMPTS: usize = 5;
 
 const LIST_BYTES_LIMIT: u64 = 4 * 1024 * 1024;
-const DIRECT_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+const DIRECT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const I2P_STALL_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_TRACKERS: usize = 64;
 
