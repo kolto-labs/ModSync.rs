@@ -555,10 +555,21 @@ fn plan_url(
         }
     }
     for (filename, peer) in planned_items {
+        let target_expected = expected.clone().or_else(|| {
+            filename
+                .as_deref()
+                .filter(|name| name.eq_ignore_ascii_case(crate::vendor_installer::FILENAME))
+                .map(|_| crate::vendor_installer::SHA256.to_owned())
+        });
         let sources = sources_for(url, provider, peer, options.nexus_key_present);
         if let Some(name) = &filename
             && let Some(path) = find_existing(&options.source_dir, name)
-            && existing_valid(&path, expected.as_deref(), &options.archive, cancelled)
+            && existing_valid(
+                &path,
+                target_expected.as_deref(),
+                &options.archive,
+                cancelled,
+            )
         {
             plan.skipped.push(skip(
                 Some(name),
@@ -572,7 +583,7 @@ fn plan_url(
             component_guid: component.guid.clone(),
             registry_url: url.to_owned(),
             filename,
-            expected_sha256: expected.clone(),
+            expected_sha256: target_expected,
             sources,
             shared_destination: None,
         });
