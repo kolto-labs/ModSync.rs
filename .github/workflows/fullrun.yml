@@ -354,7 +354,8 @@ jobs:
         if: steps.acquisition.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}
+          overwrite: true
           path: ${{ env.FULLRUN_STORAGE_ROOT }}/acquired-bundle.seal
           compression-level: 0
           retention-days: 1
@@ -504,7 +505,7 @@ jobs:
       - name: Download acquired input bundle
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
-          name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}
           path: ${{ env.FULLRUN_STORAGE_ROOT }}/acquired-input
       - name: Restore base game installation
         id: seed

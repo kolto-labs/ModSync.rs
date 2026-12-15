@@ -112,12 +112,13 @@ class WorkflowGraph(unittest.TestCase):
         self.assertIn("fullrun_stage.py acquire", acquire_step["run"])
         self.assertIn("--bundle-out", acquire_step["run"])
         upload_step = next(s for s in acquire["steps"] if s.get("uses", "").startswith("actions/upload-artifact@"))
-        self.assertEqual(upload_step["with"]["name"], "acquired-inputs-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertEqual(upload_step["with"]["name"], "acquired-inputs-${{ matrix.game }}-${{ github.run_id }}")
+        self.assertTrue(upload_step["with"].get("overwrite"))
 
         install = main["jobs"]["install"]
         self.assertGreaterEqual(int(install["timeout-minutes"]), 180)
         download_step = next(s for s in install["steps"] if s.get("uses", "").startswith("actions/download-artifact@"))
-        self.assertEqual(download_step["with"]["name"], "acquired-inputs-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}")
+        self.assertEqual(download_step["with"]["name"], "acquired-inputs-${{ matrix.game }}-${{ github.run_id }}")
         install_step = next(s for s in install["steps"] if s.get("id") == "installation")
         self.assertIn("--acquired-bundle", install_step["run"])
     def test_pins_are_valid_and_variants_bind_their_own_subject(self):
