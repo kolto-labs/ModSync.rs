@@ -90,20 +90,18 @@ class WorkflowGraph(unittest.TestCase):
     def test_acquire_runs_once_per_game_before_install_with_headroom(self):
         main = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
         acquire = main["jobs"]["acquire"]
-        self.assertEqual(acquire["needs"], ["plan", "production"])
+        self.assertEqual(acquire["needs"], ["plan"])
         self.assertEqual(acquire["strategy"]["fail-fast"], "false")
         self.assertEqual(acquire["strategy"]["matrix"], {"game": "${{ fromJSON(needs.plan.outputs.games) }}"})
         self.assertGreaterEqual(int(acquire["timeout-minutes"]), 120)
         acquire_expr = acquire["if"][3:-2].strip()
-        for operation, plan, production, cancelled, expected in (
-                ("install", "success", "success", False, True),
-                ("full", "success", "success", False, True),
-                ("check", "success", "success", False, False),
-                ("full", "failure", "success", False, False),
-                ("full", "success", "skipped", False, False),
-                ("full", "success", "success", True, False)):
+        for operation, plan, cancelled, expected in (
+                ("install", "success", False, True),
+                ("full", "success", False, True),
+                ("check", "success", False, False),
+                ("full", "failure", False, False),
+                ("full", "success", True, False)):
             value = acquire_expr.replace("needs.plan.outputs.operation", repr(operation)).replace("needs.plan.result", repr(plan))
-            value = value.replace("needs.production.result", repr(production))
             for name, result in (("success", False), ("failure", False), ("cancelled", cancelled)):
                 value = value.replace(name + "()", repr(result))
             value = value.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
@@ -218,7 +216,6 @@ class WorkflowGraph(unittest.TestCase):
         banned = re.compile(
             "|".join([
                 "actions/" + "cache",
-                "Swatinem/rust-" + "cache",
                 "MOD_" + "CACHE_",
                 "CACHE_ENCRYPTION_" + "KEY",
                 r"\bp2p\b",

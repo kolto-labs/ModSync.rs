@@ -380,7 +380,16 @@ def fetch_once(api, ident, expected, mode):
                 and selected[0]["run_id"] == run["id"], "Producer mode job failed or differs")
         artifacts = api.get(f"/actions/runs/{run['id']}/artifacts?per_page=100")
         require(artifacts["total_count"] <= 100, "Producer artifact inventory exceeds bound")
+        producer_attempt = attempt
         matches = [a for a in artifacts["artifacts"] if a["name"] == name]
+        if not matches and attempt > 1:
+            for prev in range(attempt - 1, 0, -1):
+                prev_name = artifact_name(mode, ident["head_sha"], run["id"], prev)
+                prev_matches = [a for a in artifacts["artifacts"] if a["name"] == prev_name]
+                if prev_matches:
+                    producer_attempt = prev
+                    matches = prev_matches
+                    break
         require(len(matches) <= 1, "Duplicate production artifact")
         if not matches or not fresh(matches[0]):
             continue
@@ -410,7 +419,7 @@ def fetch_once(api, ident, expected, mode):
             outer = json.loads(archive.read("build-provenance.json"))
             outer_identity = {**ident, "schema": 1, "mode": mode,
                               "repository_id": str(repo["id"]), "repository_owner_id": str(repo["owner"]["id"]),
-                              "run_id": str(run["id"]), "run_attempt": str(attempt), "event": run["event"],
+                              "run_id": str(run["id"]), "run_attempt": str(producer_attempt), "event": run["event"],
                               "workflow_ref": producer_execution["workflow_ref"],
                               "workflow_sha": producer_execution["workflow_sha"], "job": "production",
                               "recipe_sha256": digest(stable(expected))}
@@ -456,7 +465,7 @@ def fetch_once(api, ident, expected, mode):
                         "Outer unsealed build provenance or binary digest differs")
                 record = json.loads(record_body)
         wanted = {**ident, "schema": 1, "mode": mode, "repository_id": str(repo["id"]), "repository_owner_id": str(repo["owner"]["id"]),
-                  "run_id": str(run["id"]), "run_attempt": str(attempt),
+                  "run_id": str(run["id"]), "run_attempt": str(producer_attempt),
                   "workflow_ref": producer_execution["workflow_ref"],
                   "workflow_sha": producer_execution["workflow_sha"], "job": "production", "event": run["event"], "recipe": expected,
                   "recipe_sha256": digest(stable(expected))}
@@ -466,7 +475,7 @@ def fetch_once(api, ident, expected, mode):
                 and record["cargo"].startswith("cargo 1.95.0 "), "Inner toolchain differs")
         elf(binary)
         require(record["binary"] == {"filename": "modsync", "bytes": len(binary), "sha256": digest(binary)}, "Binary digest/size differs")
-        return binary, {"producer_run_id": run["id"], "producer_run_attempt": attempt,
+        return binary, {"producer_run_id": run["id"], "producer_run_attempt": producer_attempt,
                         "artifact_id": artifact["id"], "artifact_zip_sha256": artifact["digest"][7:],
                         "ciphertext_sha256": ciphertext_sha256, "build_provenance": record}
     return None
