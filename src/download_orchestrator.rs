@@ -555,12 +555,24 @@ fn plan_url(
         }
     }
     for (filename, peer) in planned_items {
-        let target_expected = expected.clone().or_else(|| {
-            filename
-                .as_deref()
-                .filter(|name| name.eq_ignore_ascii_case(crate::vendor_installer::FILENAME))
-                .map(|_| crate::vendor_installer::SHA256.to_owned())
-        });
+        let target_expected = expected
+            .clone()
+            .or_else(|| {
+                filename
+                    .as_deref()
+                    .filter(|name| name.eq_ignore_ascii_case(crate::vendor_installer::FILENAME))
+                    .map(|_| crate::vendor_installer::SHA256.to_owned())
+            })
+            .or_else(|| {
+                let name = filename.as_deref()?;
+                if archive::is_archive_filename(Path::new(name)) {
+                    return None;
+                }
+                match peer.as_ref() {
+                    Some(Source::Peer { sha256, .. }) => Some(sha256.clone()),
+                    _ => None,
+                }
+            });
         let sources = sources_for(url, provider, peer, options.nexus_key_present);
         if let Some(name) = &filename
             && let Some(path) = find_existing(&options.source_dir, name)
