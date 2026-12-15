@@ -1511,12 +1511,21 @@ fn run_guarded(
             "Existing-file archive is no longer selected by its consumer; replan acquisition"
         );
         let before = std::fs::symlink_metadata(&path)?;
-        rereads.push((
-            at,
-            path,
-            metadata_str(metadata, "ContentHashSHA256"),
-            before,
-        ));
+        let expected_sha = metadata_str(metadata, "ContentHashSHA256")
+            .map(str::to_owned)
+            .or_else(|| {
+                filename
+                    .eq_ignore_ascii_case(crate::vendor_installer::FILENAME)
+                    .then(|| crate::vendor_installer::SHA256.to_owned())
+            })
+            .or_else(|| {
+                if archive::is_archive_filename(Path::new(filename)) {
+                    return None;
+                }
+                crate::resource_index::lookup_target(&skip.registry_url, Some(filename), None)
+                    .map(|entry| entry.sha256)
+            });
+        rereads.push((at, path, expected_sha, before));
     }
     // Each reread hashes and test-reads a whole archive; a full build has hundreds, so
     // they share the run's workers instead of delaying the first transfer one by one.
@@ -1525,7 +1534,7 @@ fn run_guarded(
         rereads,
         settings.workers.min(reread.max(1)),
         |_, (at, path, expected, before)| {
-            let valid = existing_valid(&path, expected, &settings.archive, cancelled);
+            let valid = existing_valid(&path, expected.as_deref(), &settings.archive, cancelled);
             (at, path, before, valid)
         },
     )?;
