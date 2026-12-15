@@ -363,6 +363,38 @@ jobs:
           compression-level: 0
           retention-days: 1
           if-no-files-found: error
+      - name: Acquire base game via SteamCMD
+        id: base_game
+        if: steps.acquisition.outcome == 'success'
+        timeout-minutes: 45
+        env:
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_PASSWORD: ${{ secrets.STEAM_PASSWORD }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+          STEAM_RECOVERY_CODE: ${{ secrets.STEAM_RECOVERY_CODE }}
+          STEAM_GUARD_CODES: ${{ secrets.STEAM_GUARD_CODES }}
+        run: |
+          set -euo pipefail
+          rm -f "$FULLRUN_STORAGE_ROOT/acquired-bundle.seal"
+          sudo apt-get install -y -qq lib32gcc-s1 >/dev/null
+          python tools/modsync-ci/steam_game.py acquire --game "$GAME" \
+            --game-dir "$FULLRUN_STORAGE_ROOT/base-game" \
+            --stagger-seconds "${{ matrix.game == 'k2' && '15' || '0' }}"
+          python tools/modsync-ci/seal.py seal \
+            --source "$FULLRUN_STORAGE_ROOT/base-game" \
+            --destination "$FULLRUN_STORAGE_ROOT/base-game.seal"
+          rm -rf "$FULLRUN_STORAGE_ROOT/base-game"
+      - name: Upload base game bundle
+        if: steps.base_game.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: base-game-${{ matrix.game }}-${{ github.run_id }}
+          overwrite: true
+          path: ${{ env.FULLRUN_STORAGE_ROOT }}/base-game.seal
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
       - name: Retain encrypted acquire evidence
         if: ${{ (success() || failure()) && steps.admission.outcome == 'success' }}
         uses: ./.github/actions/retain-fullrun-evidence
@@ -510,18 +542,20 @@ jobs:
         with:
           name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}
           path: ${{ env.FULLRUN_STORAGE_ROOT }}/acquired-input
+      - name: Download base game bundle
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: base-game-${{ matrix.game }}-${{ github.run_id }}
+          path: ${{ env.FULLRUN_STORAGE_ROOT }}/base-game-input
       - name: Restore base game installation
         id: seed
         env:
-          GAME_SEED_RCLONE_CONF_B64: ${{ secrets.GAME_SEED_RCLONE_CONF_B64 }}
-          GAME_SEED_URL_K1: ${{ matrix.game == 'k1' && secrets.GAME_SEED_URL_K1 || '' }}
-          GAME_SEED_KEY_K1: ${{ matrix.game == 'k1' && secrets.GAME_SEED_KEY_K1 || '' }}
-          GAME_SEED_SHA256_K1: ${{ matrix.game == 'k1' && (secrets.GAME_SEED_SHA256_K1 || vars.GAME_SEED_SHA256_K1) || '' }}
-          GAME_SEED_URL_K2: ${{ matrix.game == 'k2' && secrets.GAME_SEED_URL_K2 || '' }}
-          GAME_SEED_KEY_K2: ${{ matrix.game == 'k2' && secrets.GAME_SEED_KEY_K2 || '' }}
-          GAME_SEED_SHA256_K2: ${{ matrix.game == 'k2' && (secrets.GAME_SEED_SHA256_K2 || vars.GAME_SEED_SHA256_K2) || '' }}
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
         run: |
-          python tools/modsync-ci/game_seed.py restore --game "$GAME" --game-dir "$FULLRUN_STORAGE_ROOT/game"
+          python tools/modsync-ci/seal.py unseal \
+            --source "$FULLRUN_STORAGE_ROOT/base-game-input/base-game.seal" \
+            --destination "$FULLRUN_STORAGE_ROOT/game"
+          rm -rf "$FULLRUN_STORAGE_ROOT/base-game-input"
           test -f "$FULLRUN_STORAGE_ROOT/game/chitin.key"
           python tools/modsync-ci/game_cache.py inventory --game "$GAME" --game-dir "$FULLRUN_STORAGE_ROOT/game" \
             --label "$MODE" --require-modules

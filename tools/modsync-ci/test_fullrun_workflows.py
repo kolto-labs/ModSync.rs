@@ -250,16 +250,13 @@ class WorkflowGraph(unittest.TestCase):
             self.assertFalse(path.name.startswith(("synthetic-full-cli-", "synthetic-gui-")), path.name)
     def test_game_seed_restores_directly_in_install_lane(self):
         doc = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
+        base_game = next(step for step in doc["jobs"]["acquire"]["steps"] if step.get("id") == "base_game")
+        self.assertEqual(base_game["env"]["STEAM_USERNAME"], "${{ secrets.STEAM_USERNAME }}")
+        self.assertEqual(base_game["env"]["STEAM_PASSWORD"], "${{ secrets.STEAM_PASSWORD }}")
+        self.assertIn("steam_game.py acquire", base_game["run"])
         seed = next(step for step in doc["jobs"]["install"]["steps"] if step.get("id") == "seed")
-        self.assertEqual(seed["env"]["GAME_SEED_RCLONE_CONF_B64"], "${{ secrets.GAME_SEED_RCLONE_CONF_B64 }}")
-        for game in ("k1", "k2"):
-            for item in ("URL", "KEY", "SHA256"):
-                variable = f"GAME_SEED_{item}_{game.upper()}"
-                expression = seed["env"][variable]
-                self.assertIn(f"matrix.game == '{game}'", expression)
-                self.assertIn(f"secrets.{variable}", expression)
-                self.assertEqual(f"vars.{variable}" in expression, item == "SHA256")
-        self.assertIn("game_seed.py restore", seed["run"])
+        self.assertIn("seal.py unseal", seed["run"])
+        self.assertNotIn("GAME_SEED_", yaml.dump(doc))
     def test_production_build_is_dynamic_and_release_supports_publish_toggle(self):
         prod = yaml.load((ROOT / ".github/workflows/production-build.yml").read_text(), Loader=yaml.BaseLoader)
         prod_if = prod["jobs"]["production"]["if"]
