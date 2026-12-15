@@ -387,9 +387,12 @@ def _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=
     ]
     try:
         checked(fetch_cmd, acquire_log, env=installer_environment())
-    except subprocess.CalledProcessError:
+    except (ValueError, subprocess.CalledProcessError):
         # One retry pass recovers transient tracker/network stalls while skipping already-verified files.
-        checked(fetch_cmd, acquire_log, env=installer_environment())
+        if any(archives_dir.iterdir()):
+            checked(fetch_cmd, acquire_log, env=installer_environment())
+        else:
+            raise
     summary = None
     if acquire_log.is_file():
         for raw_line in acquire_log.read_text(encoding="utf-8", errors="replace").splitlines():
