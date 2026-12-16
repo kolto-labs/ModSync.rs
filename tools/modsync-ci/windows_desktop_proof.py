@@ -40,9 +40,10 @@ def source(root, expected):
 
 def powershell(script, env=None, timeout=20, executable="powershell.exe"):
     run = subprocess.run([executable, "-NoLogo", "-NoProfile", "-NonInteractive",
-                          "-Command", "$ErrorActionPreference='Stop';\n" + script],
+                          "-Command", "$ErrorActionPreference='Stop';\n"
+                          "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);\n" + script],
                          env=dict(os.environ, **(env or {})), capture_output=True,
-                         text=True, timeout=timeout)
+                         encoding="utf-8", errors="replace", timeout=timeout)
     require(run.returncode == 0, "PowerShell failed: " + run.stderr[-1800:])
     return run.stdout.strip()
 
@@ -180,35 +181,49 @@ def prove_idle_tray(native, process, hwnd, output, receipt):
     receipt["tray_registration"] = {"callback_hwnd": callback, "icon_id": 1, "shell_rect": icon_rect}
     receipt["acceptance"]["explorer_icon_discovery"] = "registered"
 
+    # Minimize before opening overflow. Its popup may close on unrelated activation.
+    minimize = native.api("ShowWindow", W.BOOL, W.HWND, C.c_int)
+    iconic = native.api("IsIconic", W.BOOL, W.HWND)
+    minimize(hwnd, 6)
+    require(iconic(hwnd), "App did not enter the minimized state")
+    receipt["tray_minimized_before_click"] = True
+
+    def notification_icons(elements):
+        return [entry for entry in visible_elements(elements, "modsync")
+                if entry["name"].casefold() == "modsync"
+                or entry["name"].casefold().startswith("modsync · ")]
+
     taskbar = native.shell_window("Shell_TrayWnd")
     require(taskbar, "Explorer taskbar unavailable")
     elements = tree(taskbar)
     write(output / "explorer-accessibility.json", elements)
-    targets = visible_elements(elements, "modsync")
+    targets = []
+    for entry in notification_icons(elements):
+        x = entry["x"] + entry["width"] / 2
+        y = entry["y"] + entry["height"] / 2
+        if icon_rect[0] <= x < icon_rect[2] and icon_rect[1] <= y < icon_rect[3]:
+            targets.append(entry)
     if not targets:
         overflow = visible_elements(elements, "show hidden icons")
         require(len(overflow) == 1, "Expected one Explorer hidden-icons control")
         receipt["tray_overflow_click"] = native.click(taskbar, overflow[0], foreground=False)
-        until = time.monotonic() + 8
+        until = time.monotonic() + 10
         while time.monotonic() < until and not targets:
             for cls in ("TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"):
                 popup = native.shell_window(cls)
                 if popup:
                     items = tree(popup)
                     write(output / "explorer-overflow-accessibility.json", items)
-                    targets = visible_elements(items, "modsync")
+                    targets = notification_icons(items)
                     if targets:
+                        receipt["tray_icon_container"] = {"class": cls, "hwnd": popup}
                         break
             if not targets:
                 time.sleep(0.25)
-    require(len(targets) == 1, "Explorer did not expose one visible ModSync tray icon")
+    else:
+        receipt["tray_icon_container"] = {"class": "Shell_TrayWnd", "hwnd": taskbar}
+    require(len(targets) == 1, "Explorer did not expose one visible ModSync notification icon")
     target = targets[0]
-    # Minimize before the click so an already-visible window cannot satisfy Open.
-    minimize = native.api("ShowWindow", W.BOOL, W.HWND, C.c_int)
-    iconic = native.api("IsIconic", W.BOOL, W.HWND)
-    minimize(hwnd, 6)
-    require(iconic(hwnd), "App did not enter the minimized state")
-    receipt["tray_minimized_before_click"] = True
     receipt["tray_icon_click"] = native.click(taskbar, target, foreground=False)
     until = time.monotonic() + 10
     while time.monotonic() < until and process.poll() is None:
