@@ -5,7 +5,7 @@ name: Engine full-run CI
 on:
   push:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
   workflow_dispatch:
     inputs:
       operation:
@@ -44,7 +44,10 @@ concurrency:
 jobs:
   template_install:
     name: template-${{ matrix.game }}-${{ matrix.patcher }}
-    if: github.event_name == 'workflow_dispatch' && inputs.operation == 'template'
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.operation == 'template') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -108,7 +111,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     env:
-      GAME: ${{ inputs.game }}
+      GAME: ${{ inputs.game || 'both' }}
     steps:
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
@@ -146,7 +149,10 @@ jobs:
 
   plan:
     name: ${{ github.event_name == 'push' && 'Quick branch checks' || 'Plan requested coverage' }}
-    if: inputs.operation != 'template'
+    if: >-
+      inputs.operation != 'template' &&
+      !(github.event_name == 'pull_request' && github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
@@ -813,7 +819,12 @@ jobs:
   result:
     name: ${{ github.event_name == 'pull_request' && 'PR installation gate' || github.event_name == 'push' && 'Branch installation result' || 'Manual requested-scope result' }}
     needs: [plan, toolkit, lint, production, acquire, install, comparison]
-    if: ${{ always() && inputs.operation != 'template' && (needs.plan.result != 'success' || needs.plan.outputs.install_profile != 'quick' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    if: >-
+      always() && inputs.operation != 'template' &&
+      !(github.event_name == 'pull_request' && github.event.pull_request.draft &&
+        github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.plan.result != 'success' || needs.plan.outputs.install_profile != 'quick' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
