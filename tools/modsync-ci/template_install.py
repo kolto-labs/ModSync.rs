@@ -1,4 +1,4 @@
-"""Install the original Sky Study camera mod and inspect its effective in-game table."""
+"""Install and verify the original Sky Study mod on a fresh K1 or K2 root."""
 
 import argparse
 import hashlib
@@ -9,8 +9,15 @@ import zipfile
 from pathlib import Path
 
 TABLE = "camerastyle.2da"
-ARCHIVE = "sky-study-camera"
-CHANGES = """[Settings]
+MODULE = "modules/study.mod"
+AREA = "atrium.are"
+AREA_COMMENT = "Sky Study patched area"
+ARCHIVE = "sky-study"
+NOTICES = (
+    ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
+    ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
+)
+CHANGES = rf"""[Settings]
 FileExists=1
 InstallerMode=1
 PlaintextLog=1
@@ -30,6 +37,11 @@ RowLabel=1
 distance=7
 
 [GFFList]
+File0={AREA}
+
+[{AREA}]
+!Destination=modules\study.mod
+Comments={AREA_COMMENT}
 
 [CompileList]
 
@@ -56,16 +68,22 @@ def game_manifest(game: Path) -> dict[str, str]:
     }
 
 
-def make_mod(work: Path) -> tuple[Path, Path]:
+def make_mod(work: Path, original_area: bytes) -> tuple[Path, Path]:
     mods = work / "mods"
     mods.mkdir()
     archive = mods / (ARCHIVE + ".zip")
+    members = {
+        "tslpatchdata/changes.ini": CHANGES.encode("ascii"),
+        "tslpatchdata/" + AREA: original_area,
+        **{"notices/" + name: data for _, name, data in NOTICES},
+    }
     # Fix ZIP timestamps and permissions so the same source produces the same archive.
     with zipfile.ZipFile(archive, "x") as bundle:
-        entry = zipfile.ZipInfo("tslpatchdata/changes.ini")
-        entry.create_system = 3
-        entry.external_attr = 0o100644 << 16
-        bundle.writestr(entry, CHANGES.encode("ascii"))
+        for name, data in members.items():
+            entry = zipfile.ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            bundle.writestr(entry, data)
 
     guide = work / "guide.json"
     save_json(
@@ -74,13 +92,21 @@ def make_mod(work: Path) -> tuple[Path, Path]:
             "thisMod": [
                 {
                     "Guid": "9e6f7e1d-cb01-43b1-b140-7e2f60ea04c0",
-                    "Name": "Sky Study camera distance",
+                    "Name": "Sky Study camera and area",
                     "IsSelected": True,
                     "Instructions": [
                         {
                             "Action": "Extract",
                             "Source": ["<<modDirectory>>/" + archive.name],
                         },
+                        *(
+                            {
+                                "Action": action,
+                                "Source": [f"<<modDirectory>>/{ARCHIVE}/notices/{name}"],
+                                "Destination": "<<gameDirectory>>/override",
+                            }
+                            for action, name, _ in NOTICES
+                        ),
                         {
                             "Action": "Patcher",
                             "Source": ["<<modDirectory>>/" + ARCHIVE],
@@ -102,6 +128,27 @@ def camera_table(kq: Path, game: Path) -> list[dict]:
     if resource["path"].casefold() != "override/" + TABLE:
         raise ValueError("kq did not load the generated camera table from Override")
     return resource["content"]
+
+
+
+def unpack_module(kq: Path, module: Path, output: Path) -> None:
+    subprocess.run(
+        [kq, "unpack", module, "-o", output], check=True, capture_output=True
+    )
+
+
+def area_document(kq: Path, path: Path) -> dict:
+    return json.loads(
+        subprocess.check_output([kq, "--no-cache", "export", path], text=True)
+    )
+
+
+def module_content_hash(module: Path) -> str:
+    data = module.read_bytes()
+    if len(data) < 160 or not data.startswith(b"MOD V1.0"):
+        raise ValueError("expected the patched Odyssey MOD V1.0 capsule")
+    # Build year and day are the only backend-specific bytes in this fixture.
+    return hashlib.sha256(data[:32] + bytes(8) + data[40:]).hexdigest()
 
 
 def run_logged(command: list, log: Path) -> str:
@@ -209,7 +256,15 @@ def install(args: argparse.Namespace) -> None:
     table = game / "override" / TABLE
     before_hash = manifest["override/" + TABLE]
     expected = [dict(row, distance="7") if row is target else row for row in before]
-    guide, archive = make_mod(work)
+    module = game / MODULE
+    before_module = work / "before-module"
+    unpack_module(args.kq, module, before_module)
+    expected_area = area_document(args.kq, before_module / AREA)
+    comments = [field for field in expected_area["fields"] if field["label"] == "Comments"]
+    if comments != [{"label": "Comments", "type": "ExoString", "value": ""}]:
+        raise ValueError("expected an empty Comments field in the original area")
+    comments[0]["value"] = AREA_COMMENT
+    guide, archive = make_mod(work, (before_module / AREA).read_bytes())
     log = work / "install.log"
     desktop_receipt = None
     if args.mode == "gui":
@@ -220,11 +275,11 @@ def install(args: argparse.Namespace) -> None:
     if "Patcher install log " not in transcript:
         raise ValueError(f"no completed Patcher instruction in {log}")
     if args.patcher_engine == "ody-patcher":
-        completion = "Built-in OdyPatcher: 1 configured, 1 completed, 0 skipped, 0 failed; 0 warnings, 0 errors"
+        completion = "Built-in OdyPatcher: 2 configured, 2 completed, 0 skipped, 0 failed; 0 warnings, 0 errors"
     else:
         completion = (
-            "[Result] action=install status=success exit_code=0 configured=1 "
-            "completed=1 skipped=0 failed=0 warnings=0 errors=0"
+            "[Result] action=install status=success exit_code=0 configured=2 "
+            "completed=2 skipped=0 failed=0 warnings=0 errors=0"
         )
     if completion not in transcript:
         raise ValueError(f"unexpected patcher execution in {log}")
@@ -233,12 +288,38 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError(
             "expected only the original camera distance to change from 5 to 7"
         )
+    after_module = work / "after-module"
+    unpack_module(args.kq, module, after_module)
+    installed_area = after_module / AREA
+    if area_document(args.kq, installed_area) != expected_area:
+        raise ValueError("expected only the original area's Comments field to change")
+    if game_manifest(after_module) != {
+        **game_manifest(before_module),
+        AREA: digest(installed_area),
+    }:
+        raise ValueError("unexpected module member changes outside the patched area")
+    for action, name, data in NOTICES:
+        extracted = archive.parent / ARCHIVE / "notices" / name
+        if (game / "override" / name).read_bytes() != data:
+            raise ValueError(f"{action} installed unexpected bytes for {name}")
+        if extracted.is_file() != (action == "Copy"):
+            raise ValueError(f"{action} left unexpected source state for {name}")
     installed = game_manifest(game)
-    if installed != {**manifest, "override/" + TABLE: after_hash}:
-        raise ValueError("unexpected file changes outside the single camera resource")
+    expected_files = {
+        **manifest,
+        "override/" + TABLE: after_hash,
+        MODULE: digest(module),
+        **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
+    }
+    if installed != expected_files:
+        raise ValueError("unexpected game tree changes outside the camera, area and notices")
     save_json(work / "installed-manifest.json", installed)
+    save_json(
+        work / "comparison-manifest.json",
+        {**installed, MODULE: module_content_hash(module)},
+    )
     receipt = {
-        "schema_version": 2,
+        "schema_version": 3,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
@@ -249,6 +330,8 @@ def install(args: argparse.Namespace) -> None:
         "modsync_sha256": digest(args.modsync),
         "baseline_manifest_sha256": digest(work / "baseline-manifest.json"),
         "installed_manifest_sha256": digest(work / "installed-manifest.json"),
+        "installed_comparison_sha256": digest(work / "comparison-manifest.json"),
+        "area_comments": AREA_COMMENT,
         "install_log_sha256": digest(log),
         "backend_completion": completion,
         "resource": "override/" + TABLE,
