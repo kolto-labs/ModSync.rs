@@ -152,7 +152,7 @@ jobs:
           for path in sorted(root.glob("*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if (key in receipts or receipt["status"] != "installed"
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
@@ -160,11 +160,11 @@ jobs:
               raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
           for game in games:
               for field in ("guide_sha256", "archive_sha256", "baseline_manifest_sha256",
-                            "installed_manifest_sha256"):
+                            "installed_comparison_sha256"):
                   values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
                   if len(values) != 1:
                       raise SystemExit(f"{game}: {field} differs between template lanes")
-              print(f"{game}: identical original baseline and installed file trees")
+              print(f"{game}: original baseline and installed file trees agree after omitting MOD build dates")
           PY
 
   plan:
