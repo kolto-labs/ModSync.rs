@@ -184,8 +184,9 @@ def notification_target(native, process, output, receipt):
 
     def notification_icons(elements):
         return [entry for entry in visible_elements(elements, "modsync")
-                if entry["name"].casefold() == "modsync"
-                or entry["name"].casefold().startswith("modsync · ")]
+                if entry["type"] == "ControlType.Button"
+                and (entry["name"].casefold() == "modsync"
+                     or entry["name"].casefold().startswith("modsync · "))]
 
     def overflow_icons():
         is_visible = native.api("IsWindowVisible", W.BOOL, W.HWND)
