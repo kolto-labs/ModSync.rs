@@ -1585,8 +1585,8 @@ so an option that followed a skipped one gets a new GUID.
 
 ## Corrected drafting on request, 2026-11-23 UTC
 
-An explicit interactive request to draft from prose via the desktop "Draft instructions
-from prose" button uses a corrected reading (`draft::generate_corrected`).
+The desktop "Draft instructions from prose" button and
+`convert --draft-corrected` use corrected drafting (`draft::generate_corrected`).
 `convert --parse-directions`, load-time drafting (desktop file-open, CLI
 install/validate, `fetch-downloads`), and every reviewed-recipe binding keep
 `draft::generate`, which preserves the pinned C# output byte for byte. Reviewed recipes

@@ -142,9 +142,12 @@ The pinned C# fixtures in `tests/fixtures/csharp` run in normal Cargo tests. On 
 To draft and inspect instructions without installing:
 
 ```sh
-cargo run -- convert guide.md draft.json --parse-directions
+cargo run -- convert guide.md draft.json --draft-corrected --format json
 cargo run -- convert draft.json reviewed.toml --review-draft <component-guid>
 ```
+
+Use `--parse-directions` when reproducing the pinned reference output for an
+existing guide recipe. Both modes require review of generated steps.
 
 Drafts inferred from exactly one local archive record that archive's SHA-256. `convert draft.json reviewed.toml --source-path <archive-folder> --review-verified-drafts` clears review only for drafts whose stored instructions a fresh replay of that archive reproduces exactly (no gaps, no authored edits, no prose drafts; a method-bound draft qualifies only when it is a method-only `Loose-File` or single-run `TSLPatcher`/`HoloPatcher` binding that `--resolved-archives` produced and a fresh binding replay reproduces), records a `Verification` receipt, and prints `{cleared, skipped}` on stderr. Everything else stays fenced.
 
