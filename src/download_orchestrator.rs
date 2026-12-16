@@ -1944,15 +1944,22 @@ fn acquire_sources(
         let source = &target.sources[position];
         let rest = &target.sources[position + 1..];
         let peer_next = matches!(rest.first(), Some(Source::Peer { .. }));
-        let race = matches!(source, Source::Origin { .. })
-            && peer_next
+        let origin_next = matches!(rest.first(), Some(Source::Origin { .. }));
+        let race_origin = if matches!(source, Source::Origin { .. }) && peer_next {
+            Some(source)
+        } else if matches!(source, Source::Peer { .. }) && origin_next {
+            rest.first()
+        } else {
+            None
+        };
+        let race = race_origin.is_some()
             && context.plan.peer_mode == PeerMode::Race
             && context.settings.peer.is_some();
         let step = if context.cancelled.load(Ordering::Relaxed) {
             Step::Cancelled(source.kind())
-        } else if race {
+        } else if let Some(origin_source) = race_origin.filter(|_| race) {
             position += 1;
-            let (step, race_notes) = race_origin_peer(context, index, target, source);
+            let (step, race_notes) = race_origin_peer(context, index, target, origin_source);
             notes.extend(race_notes);
             step
         } else {
@@ -2016,7 +2023,7 @@ fn acquire_sources(
                         let _ = crate::resource_index::register_entry(entry, None);
                     }
                 }
-                if !matches!(kind, SourceKind::Peer | SourceKind::Existing)
+                if !matches!(kind, SourceKind::Peer)
                     && let Some(peer) = &context.settings.peer
                 {
                     peer.enroll_concurrent_seed(target, &acquired.path, &acquired.sha256);

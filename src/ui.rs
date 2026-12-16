@@ -4355,7 +4355,7 @@ impl App {
                 .push("Wait for active profile preferences to finish loading or saving.".into());
             return;
         }
-        if matches!(job, Job::Install | Job::Restore | Job::Update)
+        if matches!(job, Job::Restore | Job::Update)
             && !self.sharing_before(SharingContinuation::Start(job))
         {
             return;
@@ -5161,7 +5161,8 @@ impl eframe::App for App {
             || !self.editor.settled()
             || !self.shell.settled()
             || !self.resource_watch.closed()
-            || self.fomod_editor.is_open();
+            || self.fomod_editor.is_open()
+            || self.automation.is_some();
         if active_background {
             ctx.request_repaint_after(Duration::from_millis(100));
         }

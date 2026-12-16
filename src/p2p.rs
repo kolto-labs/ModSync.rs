@@ -477,6 +477,7 @@ async fn direct_session_configured(
         root,
         librqbit::SessionOptions {
             disable_upload,
+            disable_local_service_discovery: true,
             dht: Some(librqbit::DhtSessionConfig {
                 bootstrap_addrs: None,
                 port: (listen_port > 0).then_some(listen_port),
@@ -490,7 +491,7 @@ async fn direct_session_configured(
             listen: Some(librqbit::ListenerOptions {
                 mode: librqbit::ListenerMode::TcpAndUtp,
                 listen_addr: SocketAddr::from(([0, 0, 0, 0], listen_port)),
-                enable_upnp_port_forwarding: true,
+                enable_upnp_port_forwarding: false,
                 announce_port: (listen_port > 0).then_some(listen_port),
                 ipv4_only: true,
                 ..Default::default()
@@ -584,8 +585,21 @@ fn publish_with_cipher(
         crate::archive::verify(temp.path(), destination, options, cancelled)?;
     }
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(destination)
-        .map_err(|error| error.error)?;
+    let mut pending = temp;
+    for attempt in 0..5u64 {
+        match pending.persist_noclobber(destination) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let transient = matches!(error.error.raw_os_error(), Some(5 | 32));
+                if cfg!(windows) && transient && attempt < 4 {
+                    pending = error.file;
+                    std::thread::sleep(Duration::from_millis(50 * (1 << attempt)));
+                    continue;
+                }
+                return Err(error.error.into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -789,16 +803,16 @@ pub const DEFAULT_BOOTSTRAP_TRACKERS: [&str; 10] = [
     "udp://exodus.desync.com:6969/announce",
 ];
 
-/// Default tracker lists: ngosang/trackerslist subsets (best, UDP, HTTP, HTTPS).
+/// Default tracker lists: ngosang/trackerslist subsets (HTTPS/HTTP prioritized ahead of UDP).
 pub const DEFAULT_TRACKER_LIST_URLS: [&str; 4] = [
+    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_https.txt",
+    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_http.txt",
     "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_best.txt",
     "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_udp.txt",
-    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_http.txt",
-    "https://raw.githubusercontent.com/ngosang/trackerslist/master/trackers_all_https.txt",
 ];
 
-/// Default upload cap in KiB/s (0 or >16 MiB/s keeps peer uploads fast).
-pub const DEFAULT_UPLOAD_KIBPS: u32 = 10_240;
+/// Default upload cap in KiB/s (~16 Mbps: fast for peers without saturating residential uplinks).
+pub const DEFAULT_UPLOAD_KIBPS: u32 = 2_048;
 
 /// librqbit uploads 16 KiB blocks, and its rate limiter rejects a block larger
 /// than one second of quota. A lower cap would drop every upload request.
@@ -4842,9 +4856,6 @@ impl TransportHealthStore {
     pub fn record_stall(&self, tier: TransportTier) {
         let mut guard = self.data.lock().unwrap();
         let entry = guard.tiers.entry(tier.as_str().to_owned()).or_default();
-        if entry.successes > 0 {
-            return;
-        }
         if entry.consecutive_failures.saturating_add(1) < STALLS_BEFORE_COOLDOWN {
             entry.failures = entry.failures.saturating_add(1);
             entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
@@ -5267,13 +5278,12 @@ impl CascadePeerSession {
         }
         let list_url = std::env::var("MODSYNC_SOCKS5_LIST_URL")
             .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| Some(DEFAULT_PROXY_LIST_URL.to_owned()));
-        let mut pool = ProxyPool::new(
-            self.health.last_good_proxies(),
-            list_url,
-            self.cache_dir.clone(),
-        );
+            .filter(|s| !s.trim().is_empty());
+        let saved_proxies = self.health.last_good_proxies();
+        if list_url.is_none() && saved_proxies.is_empty() {
+            return Err(PeerUnavailable::NoWorkingProxy.into());
+        }
+        let mut pool = ProxyPool::new(saved_proxies, list_url, self.cache_dir.clone());
         pool.max_attempts = 4;
         pool.connect_timeout = Duration::from_secs(3);
 
@@ -5541,7 +5551,7 @@ async fn run_session_download(
             last_activity = activity;
             last_change = std::time::Instant::now();
         } else if (!ever_connected && started.elapsed() >= zero_peer_timeout)
-            || last_change.elapsed() >= stall_timeout
+            || (ever_connected && last_change.elapsed() >= stall_timeout)
         {
             break Err(PeerUnavailable::Stalled.into());
         }

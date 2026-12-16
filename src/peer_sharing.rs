@@ -1626,6 +1626,7 @@ impl Controller {
                             self.visit(|record| {
                                 if record.state == State::Finished
                                     || record.requires_context_approval
+                                    || (record.state == State::Failed && !record.path.is_file())
                                 {
                                     return false;
                                 }

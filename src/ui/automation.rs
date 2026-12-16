@@ -688,7 +688,7 @@ fn handle_client_stream<R: Read, W: Write>(
         {
             ctx.request_repaint();
         }
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         let reply = loop {
             if stop.load(Ordering::Acquire) {
                 return;

@@ -787,7 +787,21 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
     temp.write_all(data)?;
     temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|e| e.error)?;
+    let mut pending = temp;
+    for attempt in 0..5u64 {
+        match pending.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let transient = matches!(error.error.raw_os_error(), Some(5 | 32));
+                if cfg!(windows) && transient && attempt < 4 {
+                    pending = error.file;
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (1 << attempt)));
+                    continue;
+                }
+                return Err(error.error.into());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -812,6 +826,20 @@ pub fn atomic_copy(
         temp.write_all(&buffer[..n])?;
     }
     temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|e| e.error)?;
+    let mut pending = temp;
+    for attempt in 0..5u64 {
+        match pending.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(error) => {
+                let transient = matches!(error.error.raw_os_error(), Some(5 | 32));
+                if cfg!(windows) && transient && attempt < 4 {
+                    pending = error.file;
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (1 << attempt)));
+                    continue;
+                }
+                return Err(error.error.into());
+            }
+        }
+    }
     Ok(())
 }
