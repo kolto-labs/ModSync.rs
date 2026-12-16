@@ -213,7 +213,8 @@ foreach ($path in @($env:PROOF_SETTINGS, (Join-Path $env:PROOF_SETTINGS 'setting
 """, {"PROOF_SETTINGS": str(settings)}, executable="pwsh"))
     env = dict(os.environ, HOME=str(private / "home"), USERPROFILE=str(private / "home"),
                APPDATA=str(private / "appdata"), LOCALAPPDATA=str(private / "localappdata"),
-               TEMP=str(private / "temp"), TMP=str(private / "temp"))
+               TEMP=str(private / "temp"), TMP=str(private / "temp"),
+               GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="true")
     rule = "ModSync-desktop-proof-" + uuid.uuid4().hex
     process, recording = None, None
     native = Native()
@@ -239,6 +240,14 @@ foreach ($path in @($env:PROOF_SETTINGS, (Join-Path $env:PROOF_SETTINGS 'setting
             receipt["visible_hwnd"] = hwnd
             receipt["acceptance"]["visible_app"] = "verified"
             receipt["launch_screenshot"] = screenshot(args.output / "ordinary-launch.png")
+            receipt["renderer"] = json.loads(powershell(r"""
+$loaded = @((Get-Process -Id ([int]$env:PROOF_APP_PID)).Modules | Where-Object ModuleName -eq 'libgallium_wgl.dll')
+if ($loaded.Count -ne 1 -or $loaded[0].FileName -ine $env:PROOF_MESA_DLL) { throw 'Application-local Mesa WGL module not loaded' }
+@{module=$loaded[0].FileName; sha256=(Get-FileHash $loaded[0].FileName -Algorithm SHA256).Hash.ToLowerInvariant()} | ConvertTo-Json -Compress
+""", {"PROOF_APP_PID": str(process.pid), "PROOF_MESA_DLL": str(args.binary.parent / "libgallium_wgl.dll")}, executable="pwsh"))
+            mesa = json.loads((args.output / "mesa.json").read_text(encoding="utf-8-sig"))
+            library = next(item for item in mesa["libraries"] if item["file"] == "libgallium_wgl.dll")
+            require(receipt["renderer"]["sha256"] == library["sha256"], "Loaded software renderer hash differs")
             # Querying UIA activates AccessKit; input remains real SendInput.
             until = time.monotonic() + 25
             target = None

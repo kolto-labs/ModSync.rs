@@ -50,3 +50,10 @@ Tray lifecycle remains `unverified`, including menu actions, hide/restore, real
 Explorer restart, registration failure recovery and guarded Quit. A passed
 desktop receipt cannot satisfy those acceptance cases. An actual hosted run is
 still needed to establish any new application observations.
+
+The hosted runner reported OpenGL 1.1, below the application's OpenGL 2.0
+requirement. The proof stages checksum-pinned Mesa llvmpipe DLLs beside the
+disposable build and verifies the loaded Gallium module and hash. The runner
+does not install a system display driver. The tested executable is built from
+the unchanged Windows candidate. This receipt covers software OpenGL on the
+hosted VM.

@@ -62,6 +62,11 @@ jobs:
           "RECORDER_PATH=$recorder" | Out-File -FilePath $env:GITHUB_ENV -Append
           & $recorder -version | Set-Content "$env:RUNNER_TEMP/native-desktop/recorder-version.txt"
           if ($LASTEXITCODE) { throw 'Recording tool unavailable' }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: '_tray_app -> target'
+          key: native-windows-desktop
+          cache-on-failure: true
       - name: Build exact PR 27 production desktop with locked dependencies
         timeout-minutes: 45
         shell: pwsh
@@ -72,6 +77,30 @@ jobs:
           if ($LASTEXITCODE) { throw 'Production desktop build failed' }
           git diff --exit-code
           if ($LASTEXITCODE) { throw 'Build changed tracked source' }
+      - name: Stage application-local software OpenGL for the hosted VM
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
+          $expected = 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa-25.3.6-msvc.7z'
+          $stage = Join-Path $env:RUNNER_TEMP 'mesa-desktop-proof'
+          Invoke-WebRequest -Uri $url -OutFile $archive -TimeoutSec 120
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine $expected) { throw 'Software renderer archive checksum mismatch' }
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $sevenZip x $archive "-o$stage" 'x64/opengl32.dll' 'x64/libgallium_wgl.dll' 'x64/libglapi.dll' 'x64/libEGL.dll' 'x64/libGLESv2.dll' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Software renderer extraction failed' }
+          foreach ($required in @('opengl32.dll', 'libgallium_wgl.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path "$stage/x64" $required))) { throw "Missing software renderer DLL $required" }
+          }
+          $libraryRoot = (Resolve-Path '_tray_app/target/debug').Path
+          $libraries = @(Get-ChildItem -LiteralPath "$stage/x64" -File | ForEach-Object {
+            $target = Join-Path $libraryRoot $_.Name
+            Copy-Item -LiteralPath $_.FullName -Destination $target
+            @{file=$_.Name; sha256=(Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant()}
+          })
+          @{source=$url; archiveSha256=$expected; driver='llvmpipe'; libraries=$libraries} | ConvertTo-Json -Depth 4 | Set-Content "$env:RUNNER_TEMP/native-desktop/mesa.json"
       - name: Bind executable to production build receipt
         shell: pwsh
         run: |
