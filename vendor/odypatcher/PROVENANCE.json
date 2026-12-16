@@ -94,9 +94,14 @@
       "path": "src/patcher/ini.rs",
       "upstream_sha256": "3ba198a809bde1b8db1ed20bc2801d768198589a9912d43694fd43a61b39312e",
       "reviewed_sha256": "3ba198a809bde1b8db1ed20bc2801d768198589a9912d43694fd43a61b39312e",
-      "vendored_sha256": "b5b15c771038c67535dc84693d745226c6756c3c236c4623770e601ec3e9e2d2",
+      "vendored_sha256": "612472bc00525fb0c91ff22eaf65055a004be1b37484f331297d25604c531212",
       "omitted_trailing_test_modules": 1,
-      "production_eof_whitespace_normalized": true
+      "production_eof_whitespace_normalized": true,
+      "release_adjustment": {
+        "commit": "badc683ece30610d2770b1577f8902236e37ae53",
+        "summary": "Preserve the first case-insensitive INI section when duplicate sections are present.",
+        "prior_vendored_sha256": "b5b15c771038c67535dc84693d745226c6756c3c236c4623770e601ec3e9e2d2"
+      }
     },
     {
       "path": "src/patcher/installation.rs",
@@ -227,9 +232,14 @@
       "path": "src/patcher/reader/gff.rs",
       "upstream_sha256": "88117412cc56b435ca3a3f61db9c4c5d0e46df562f5f930081eab9cbcfa94572",
       "reviewed_sha256": "88117412cc56b435ca3a3f61db9c4c5d0e46df562f5f930081eab9cbcfa94572",
-      "vendored_sha256": "1e53cb25736db0f7921e4898a59dbcf5cd4f161eadda727fbf3b9837212a98f1",
+      "vendored_sha256": "8c80a2b373344962a89866702c8f4d344db98aa1a134a28a5997b12d7acd23b6",
       "omitted_trailing_test_modules": 1,
-      "production_eof_whitespace_normalized": true
+      "production_eof_whitespace_normalized": true,
+      "release_adjustment": {
+        "commit": "badc683ece30610d2770b1577f8902236e37ae53",
+        "summary": "Strip the localized-string selector for token values as well as literal values.",
+        "prior_vendored_sha256": "1e53cb25736db0f7921e4898a59dbcf5cd4f161eadda727fbf3b9837212a98f1"
+      }
     },
     {
       "path": "src/patcher/reader/mod.rs",
