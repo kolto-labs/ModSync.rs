@@ -9,8 +9,9 @@ mod installing_page;
 mod main_window;
 mod maintenance;
 mod merge_panel;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 #[cfg_attr(windows, path = "ui/native_tray_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "ui/native_tray_macos.rs")]
 mod native_tray;
 mod protocol_inbox;
 mod protocol_load;
@@ -341,7 +342,7 @@ pub struct App {
     resource_watch: resource_watch::State,
     selection_panel: selection_panel::State,
     sharing: sharing::View,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     tray: native_tray::Tray,
     sharing_continuation: Option<SharingContinuation>,
     theme: String,
@@ -2023,7 +2024,7 @@ impl App {
         }
     }
 
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn poll_tray(&mut self, ctx: &egui::Context) {
         use modsync::peer_sharing::State;
         let enabled = !self.sharing.closing
@@ -2200,6 +2201,20 @@ impl App {
                 ui.label("Closing during a transfer keeps ModSync sharing. Use the tray to open ModSync, pause, resume or quit.");
                 if settings.close_to_tray && !self.tray.available() {
                     ui.label("Tray unavailable. ModSync uses the taskbar.");
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if settings.keep_sharing && settings.close_to_taskbar {
+                if ui.add_enabled(self.peer_view.receiver.is_none(), egui::Checkbox::new(
+                    &mut settings.close_to_tray, "Show sharing controls in the menu bar"
+                )).changed() {
+                    changes.push(("peerCloseToTray".into(), serde_json::json!(settings.close_to_tray)));
+                }
+                if settings.close_to_tray {
+                    ui.label("Closing while sharing minimizes ModSync to the Dock. Use the menu bar to reopen ModSync, pause, resume or quit.");
+                    if !self.tray.available() {
+                        ui.label("Menu bar controls are unavailable. Reopen ModSync from the Dock.");
+                    }
                 }
             }
             if !changes.is_empty() {
@@ -3628,7 +3643,7 @@ impl App {
             #[cfg(target_os = "macos")]
             native_protocol_receiver: None,
             _instance_guard: None,
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             tray: Default::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
             job: Job::Validate,
@@ -5195,7 +5210,7 @@ impl eframe::App for App {
         self.poll_resource_watch();
         self.poll_selection();
         self.poll_protocol_inbox(ctx);
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.poll_tray(ctx);
         let messages: Vec<_> = self
             .receiver
@@ -5999,6 +6014,7 @@ pub fn launch(
             });
             #[cfg(target_os = "macos")]
             {
+                app.tray.window = native_tray::Window::from_creation(creation);
                 app.native_protocol_receiver = Some(native_protocol_receiver);
             }
             if let Some((protocol_receiver, instance_guard)) = primary {

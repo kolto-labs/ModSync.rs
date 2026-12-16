@@ -38,7 +38,7 @@ eligible transfer hides the window. Losing the tray host restores it. Protected
 jobs and unsaved changes require confirmation before quitting.
 
 Existing profiles retain their taskbar preference. Tray mode requires an
-explicit opt-in. Native Wayland and macOS retain the taskbar or Dock behavior in this version.
+explicit opt-in. Native Wayland uses taskbar minimization.
 
 Windows now has a source implementation of the same explicit tray opt-in,
 sharing status, and Open/Pause/Resume/Quit menu. It uses a dedicated Win32 message
@@ -54,7 +54,14 @@ place the icon in its notification-area overflow according to the user's OS
 settings. These are implementation boundaries, not completed native acceptance:
 Windows menu interaction, hide/restore, Explorer restart, registration failure,
 protected quit, and opt-in persistence still require a native Windows session.
-macOS tray support is not implemented by this change.
+
+On macOS, **Show sharing controls in the menu bar** enables an AppKit status
+item while background sharing and Dock minimization are enabled. The menu shows
+sharing status and offers Open, Pause, Resume, and Quit. Menu actions restore the
+main window and use the existing sharing and protected-close checks. Closing an
+eligible window minimizes it to the Dock, which remains available when the menu
+bar is full. Disabling the setting removes the status item. Native macOS menu
+interaction still requires verification.
 
 ## Configured SOCKS5 fallback
 
