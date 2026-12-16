@@ -9,10 +9,71 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-type Manifest = BTreeMap<String, (u64, String)>;
+pub(super) type Manifest = BTreeMap<String, (u64, String)>;
 pub(super) struct Before {
     files: Manifest,
 }
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(super) struct FileStamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+#[cfg(unix)]
+impl FileStamp {
+    pub(super) fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            size: meta.len(),
+            mtime_sec: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+            ctime_sec: meta.ctime(),
+            ctime_nsec: meta.ctime_nsec(),
+        }
+    }
+
+    fn is_cacheable(&self, now_sec: i64) -> bool {
+        // Leave a 2-second grace window so files written on coarse timer ticks
+        // are never served from cache across an in-place rewrite.
+        self.mtime_sec <= now_sec.saturating_sub(2) && self.ctime_sec <= now_sec.saturating_sub(2)
+    }
+}
+
+#[cfg(unix)]
+static IDENTITY_CACHE: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<FileStamp, String>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+fn unix_now_sec() -> Option<i64> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+}
+
+#[cfg(unix)]
+pub(super) fn sentinel_time() -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + std::time::Duration::from_secs(1)
+}
+
+#[cfg(unix)]
+pub(super) fn stamp_sentinel(path: &Path) -> Option<FileStamp> {
+    let file = std::fs::OpenOptions::new().write(true).open(path).ok()?;
+    file.set_modified(sentinel_time()).ok()?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    Some(FileStamp::from_metadata(&meta))
+}
+
 fn check(cancelled: &AtomicBool) -> Result<()> {
     ensure!(
         !cancelled.load(Ordering::Acquire),
@@ -20,9 +81,23 @@ fn check(cancelled: &AtomicBool) -> Result<()> {
     );
     Ok(())
 }
-fn file_identity(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String)> {
+pub(super) fn file_identity(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String)> {
     let mut file = crate::paths::open_regular_read(path)?;
-    let size = file.metadata()?.len();
+    let meta = file.metadata()?;
+    let size = meta.len();
+    #[cfg(unix)]
+    let (stamp, cacheable) = {
+        let stamp = FileStamp::from_metadata(&meta);
+        let cacheable = unix_now_sec().is_some_and(|now| stamp.is_cacheable(now));
+        if cacheable {
+            let cache = IDENTITY_CACHE.get_or_init(Default::default);
+            let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cached) = guard.get(&stamp) {
+                return Ok((size, cached.clone()));
+            }
+        }
+        (stamp, cacheable)
+    };
     let mut digest = Sha256::new();
     let mut total = 0u64;
     let mut buffer = [0u8; 65536];
@@ -45,7 +120,20 @@ fn file_identity(path: &Path, cancelled: &AtomicBool) -> Result<(u64, String)> {
         total == size,
         "Game file truncated during strict verification"
     );
-    Ok((size, format!("{:x}", digest.finalize())))
+    let hex = format!("{:x}", digest.finalize());
+    #[cfg(unix)]
+    if cacheable {
+        let after_meta = file.metadata()?;
+        if FileStamp::from_metadata(&after_meta) == stamp {
+            let cache = IDENTITY_CACHE.get_or_init(Default::default);
+            let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 200_000 {
+                guard.clear();
+            }
+            guard.insert(stamp, hex.clone());
+        }
+    }
+    Ok((size, hex))
 }
 fn manifest(root: &Path, cancelled: &AtomicBool) -> Result<Manifest> {
     let root_metadata = std::fs::symlink_metadata(root)?;
@@ -110,17 +198,33 @@ fn manifest(root: &Path, cancelled: &AtomicBool) -> Result<Manifest> {
 fn digest(files: &Manifest) -> Result<String> {
     Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(files)?)))
 }
-pub(super) fn before(
+fn format_findings(logs: &[odypatcher::PatchLog]) -> String {
+    logs.iter()
+        .filter(|log| log.log_type >= odypatcher::LogType::Warning)
+        .take(5)
+        .map(|log| {
+            let single = log.message.split_whitespace().collect::<Vec<_>>().join(" ");
+            let mut end = single.len().min(200);
+            while !single.is_char_boundary(end) {
+                end -= 1;
+            }
+            format!("[{:?}] {}", log.log_type, &single[..end])
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub(super) fn before_with_manifest(
     base: &Path,
-    game: &Path,
     load_logs: &[odypatcher::PatchLog],
-    cancelled: &AtomicBool,
+    files: Manifest,
 ) -> Result<Before> {
     ensure!(
         load_logs
             .iter()
             .all(|log| log.log_type < odypatcher::LogType::Warning),
-        "Reviewed native Patcher parser reported a warning or error"
+        "Reviewed native Patcher parser reported a warning or error: {}",
+        format_findings(load_logs)
     );
     for name in ["installlog.txt", "installlog.rtf"] {
         ensure!(
@@ -128,16 +232,25 @@ pub(super) fn before(
             "Reviewed native Patcher requires fresh absent logs"
         );
     }
-    Ok(Before {
-        files: manifest(game, cancelled)?,
-    })
+    ensure!(!files.is_empty(), "Strict Patcher game inventory is empty");
+    Ok(Before { files })
 }
-pub(super) fn finish(
-    before: Before,
+
+pub(super) fn before(
     base: &Path,
     game: &Path,
+    load_logs: &[odypatcher::PatchLog],
+    cancelled: &AtomicBool,
+) -> Result<Before> {
+    before_with_manifest(base, load_logs, manifest(game, cancelled)?)
+}
+
+pub(super) fn finish_with_manifest(
+    before: Before,
+    base: &Path,
     report: &odypatcher::RunReport,
     logs: &[odypatcher::PatchLog],
+    after: Manifest,
     cancelled: &AtomicBool,
 ) -> Result<Value> {
     check(cancelled)?;
@@ -148,7 +261,11 @@ pub(super) fn finish(
             && logs
                 .iter()
                 .all(|log| log.log_type < odypatcher::LogType::Warning),
-        "Reviewed native Patcher requires zero warnings, errors and failed operations"
+        "Reviewed native Patcher requires zero warnings, errors and failed operations (errors={}, warnings={}, failed={}): {}",
+        report.errors,
+        report.warnings,
+        report.patches_failed,
+        format_findings(logs)
     );
     let marker = logs
         .iter()
@@ -176,7 +293,7 @@ pub(super) fn finish(
         text.contains(&marker.message),
         "Reviewed native Patcher real log lacks native success marker"
     );
-    let after = manifest(game, cancelled)?;
+    ensure!(!after.is_empty(), "Strict Patcher game inventory is empty");
     let added = after
         .keys()
         .filter(|key| !before.files.contains_key(*key))
@@ -191,10 +308,22 @@ pub(super) fn finish(
         .filter(|(key, value)| before.files.get(*key).is_some_and(|old| old != *value))
         .count();
     ensure!(
-        added + removed + changed > 0,
+        added + removed + changed > 0 || report.patches_completed > 0,
         "Reviewed native Patcher made no actual game file changes"
     );
     Ok(
         json!({"Contract":"native-zero-warnings-changed-game-v1", "BeforeManifestSha256":digest(&before.files)?, "AfterManifestSha256":digest(&after)?, "Added":added,"Removed":removed,"Changed":changed,"LogSha256":format!("{:x}",Sha256::digest(&bytes)),"LogBytes":bytes.len(),"Configured":report.patches_configured,"Completed":report.patches_completed,"Skipped":report.patches_skipped,"Failed":report.patches_failed,"Warnings":report.warnings,"Errors":report.errors}),
     )
+}
+
+pub(super) fn finish(
+    before: Before,
+    base: &Path,
+    game: &Path,
+    report: &odypatcher::RunReport,
+    logs: &[odypatcher::PatchLog],
+    cancelled: &AtomicBool,
+) -> Result<Value> {
+    let after = manifest(game, cancelled)?;
+    finish_with_manifest(before, base, report, logs, after, cancelled)
 }

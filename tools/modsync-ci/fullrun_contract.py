@@ -14,7 +14,7 @@ import sys
 from seal import MIN_KEY_BYTES, validate_recipient
 import fullrun_guide_choices
 
-OPERATIONS = ("check", "full", "games", "archives", "install", "seed", "retain-inputs", "p2p")
+OPERATIONS = ("check", "full", "install")
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HERE = Path(__file__).resolve().parent
@@ -37,25 +37,45 @@ def plan(config, execution_repository, own_sha, counterpart_sha="", operation="c
          game="both", mode="both", write_cache=False, event="workflow_dispatch", trusted_pull_request=False):
     if config.get("schema_version") != 1 or config.get("role") not in ("engine", "guides"):
         raise ValueError("unsupported repository-owned CI configuration")
-    owner = repository(config["repository"])
-    if repository(execution_repository).lower() != owner.lower():
-        raise ValueError("this CI variant must execute in its owning repository")
+    exec_repo = repository(execution_repository)
+    exec_owner, exec_name = exec_repo.split("/", 1)
+    if "repository" in config:
+        owner = repository(config["repository"])
+        if exec_repo.lower() != owner.lower():
+            raise ValueError("this CI variant must execute in its owning repository")
+    else:
+        engine_name = config.get("engine_repo_name")
+        guide_name = config.get("guide_repo_name")
+        if (not isinstance(engine_name, str) or not engine_name or "/" in engine_name
+                or not isinstance(guide_name, str) or not guide_name or "/" in guide_name):
+            raise ValueError("unsupported repository-owned CI configuration")
+        expected_own_name = engine_name if config["role"] == "engine" else guide_name
+        if exec_name.lower() != expected_own_name.lower():
+            raise ValueError("this CI variant must execute in its owning repository")
+        owner = exec_repo
     own_sha = exact_sha(own_sha)
-    counterpart_sha = exact_sha(counterpart_sha or config["counterpart_sha"])
-    engine_repo = repository(config["engine_repository"])
-    guide_repo = repository(config["guide_repository"])
+    counterpart_sha = exact_sha(counterpart_sha or config.get("counterpart_sha", ""))
+    if "engine_repository" in config:
+        engine_repo = repository(config["engine_repository"])
+    else:
+        engine_name = config.get("engine_repo_name")
+        if not isinstance(engine_name, str) or not engine_name or "/" in engine_name:
+            raise ValueError("unsupported repository-owned CI configuration")
+        engine_repo = repository(f"{exec_owner}/{engine_name}")
+    if "guide_repository" in config:
+        guide_repo = repository(config["guide_repository"])
+    else:
+        guide_name = config.get("guide_repo_name")
+        if not isinstance(guide_name, str) or not guide_name or "/" in guide_name:
+            raise ValueError("unsupported repository-owned CI configuration")
+        guide_repo = repository(f"{exec_owner}/{guide_name}")
     if operation not in OPERATIONS or game not in ("both", "k1", "k2") or mode not in ("both", "cli", "gui"):
         raise ValueError("unsupported operation, game or mode")
-    if operation == "retain-inputs" and event != "workflow_dispatch":
-        raise ValueError("public-input retention requires explicit manual dispatch")
     if type(write_cache) is not bool:
         raise ValueError("write_cache must be boolean")
     if (event != "workflow_dispatch" and operation != "check"
             and not (config["role"] == "engine" and (event == "push" or (event == "pull_request" and trusted_pull_request)))):
         raise ValueError("full-run operations require an owned branch, a same-repository PR, or manual dispatch")
-    # The dispatch form shares this checkbox across operations. Non-producer
-    # operations are always read-only, regardless of the form's default value.
-    write_cache = write_cache and operation in ("full", "games", "archives")
     if config["role"] == "engine":
         if engine_repo.lower() != owner.lower():
             raise ValueError("engine variant must test its own commit")
@@ -70,7 +90,6 @@ def plan(config, execution_repository, own_sha, counterpart_sha="", operation="c
         "guide_repository": guide_repo, "guide_sha": guide_sha,
         "operation": operation, "games": ["k1", "k2"] if game == "both" else [game],
         "modes": ["cli", "gui"] if mode == "both" else [mode],
-        "cache_writer": write_cache,
         "claim": "workflow-contract-only" if operation == "check" else "single-lane-installation",
         "cross_lane_parity": "unverified",
     }
@@ -79,17 +98,15 @@ def plan(config, execution_repository, own_sha, counterpart_sha="", operation="c
     return result
 
 
-
 DEFAULT_WORKFLOW_POLICY = {
-    "push": "quick", "pull_request": "full", "workflow_dispatch": "minimal",
-    "release_candidate": "exhaustive", "default_download_mode": "cache-first",
-    "release_download_mode": "refresh", "release_target_branches": ["main", "master"],
+    "push": "quick", "pull_request": "full", "workflow_dispatch": "full",
+    "release_candidate": "exhaustive", "release_target_branches": [],
     "release_branch_prefixes": ["release/", "release-please--"],
     "release_labels": ["release", "release-candidate"],
 }
 
 
-def workflow_policy(event, payload=None, overrides=None, requested_profile="", requested_download=""):
+def workflow_policy(event, payload=None, overrides=None, requested_profile=""):
     """Resolve optional workflow-file defaults; release gates cannot be downgraded by inputs."""
     payload, policy = payload or {}, {**DEFAULT_WORKFLOW_POLICY, **(overrides or {})}
     pull = payload.get("pull_request") or {}
@@ -99,13 +116,11 @@ def workflow_policy(event, payload=None, overrides=None, requested_profile="", r
         or any(head.startswith(prefix) for prefix in policy["release_branch_prefixes"])
         or bool(labels.intersection(policy["release_labels"])))
     profile = policy["release_candidate"] if release else (requested_profile or policy.get(event, "minimal"))
-    download = policy["release_download_mode"] if release else (requested_download or policy["default_download_mode"])
-    if profile not in ("quick", "minimal", "full", "exhaustive") or download not in ("cache-first", "refresh"):
-        raise ValueError("unsupported installation profile or download policy")
-    if release and (profile != "exhaustive" or download != "refresh"):
-        raise ValueError("release candidates require exhaustive installation and downloader refresh")
-    return {"install_profile": profile, "download_mode": download,
-            "release_candidate": release, "require_downloader_attempts": release}
+    if profile not in ("quick", "minimal", "full", "exhaustive"):
+        raise ValueError("unsupported installation profile")
+    if release and profile != "exhaustive":
+        raise ValueError("release candidates require exhaustive installation")
+    return {"install_profile": profile, "release_candidate": release}
 
 def require_gui_phases(gui, count, definition_count=None):
     """Admit a complete native two-phase report only with cumulative receipt evidence."""
@@ -224,47 +239,56 @@ def require_complete(report, mode, expected_guide_sha256=None, install_profile=N
             "cross_lane_parity": "unverified"}
 
 
-def aggregate(operation, results, require_downloader=False, require_comparison=False, require_production=False):
-    required = {"check": ("plan", "toolkit"), "full": ("plan", "toolkit", "games", "archives", "install", "p2p"),
-                "games": ("plan", "toolkit", "games"), "archives": ("plan", "toolkit", "archives"),
-                "install": ("plan", "toolkit", "install"), "seed": ("plan", "toolkit", "seed"),
-                "p2p": ("plan", "toolkit", "p2p"),
-                "retain-inputs": ("plan", "toolkit", "retain_inputs")}
+def aggregate(operation, results, require_comparison=False, require_production=False, require_lint=False,
+              require_acquire=False):
+    required = {"check": ("plan", "toolkit"),
+                "full": ("plan", "toolkit", "install"),
+                "install": ("plan", "toolkit", "install")}
     if operation not in required or not isinstance(results, dict):
         raise ValueError("unknown requested coverage")
+    if require_lint:
+        required[operation] += ("lint",)
     if require_comparison:
         required[operation] += ("comparison",)
     if require_production:
         if operation not in ("full", "install"):
             raise ValueError("production builds require an installation operation")
         required[operation] += ("production",)
+    if require_acquire or (operation in ("full", "install") and "acquire" in results):
+        if operation not in ("full", "install"):
+            raise ValueError("acquisition requires an installation operation")
+        required[operation] += ("acquire",)
     missing = [name for name in required[operation]
                if not isinstance(results.get(name), dict) or results[name].get("result") != "success"]
     if missing:
         raise ValueError("required jobs missing, skipped, cancelled or failed: " + ", ".join(missing))
-    if require_downloader and (operation != "full" or
-            results.get("archives", {}).get("outputs", {}).get("download_validation") != "passed"):
-        raise ValueError("release gate requires exhaustive downloader attempts with verified results or cache fallback")
     return {"operation": operation, "status": "passed", "required_jobs": list(required[operation]),
             "cross_lane_parity": "compared" if require_comparison else "unverified"}
 
 
 def require_stage_credentials(stage):
-    required = {"games": ("CACHE_ENCRYPTION_KEY",),
-                "archives": ("DIAGNOSTICS_ENCRYPTION_KEY",),
-                "install": ("CACHE_ENCRYPTION_KEY", "DIAGNOSTICS_ENCRYPTION_KEY"),
-                "seed": ("DIAGNOSTICS_ENCRYPTION_KEY",)}
+    required = {"install": ("ARTIFACT_SEAL_KEY",)}
     if stage not in required:
         raise ValueError("unknown credential-bearing stage")
-    # GitHub resolves repository-over-organization secrets before passing them.
-    # Diagnostics can be encrypted using only an offline custodian's public key.
+    # GitHub resolves repository-over-organization secrets/variables natively.
+    # Diagnostics encryption is optional; if configured via age recipient or
+    # legacy symmetric key, validate it before acquisition or installation.
     recipient = os.environ.get("DIAGNOSTICS_ENCRYPTION_RECIPIENT", "")
-    if stage != "games" and recipient:
-        validate_recipient(recipient)  # age also verifies its checksum before sealing.
-        required[stage] = tuple(key for key in required[stage] if key != "DIAGNOSTICS_ENCRYPTION_KEY")
+    diagnostics_key = os.environ.get("DIAGNOSTICS_ENCRYPTION_KEY", "")
+    diagnostics_mode = "disabled"
+    short = []
+    if stage != "games":
+        if recipient:
+            validate_recipient(recipient)  # age also verifies its checksum before sealing.
+            diagnostics_mode = "recipient"
+        elif diagnostics_key:
+            if len(diagnostics_key.encode()) < MIN_KEY_BYTES:
+                short.append("DIAGNOSTICS_ENCRYPTION_KEY")
+            else:
+                diagnostics_mode = "symmetric"
     missing = [key for key in required[stage] if not os.environ.get(key)]
-    short = [key for key in required[stage]
-             if key not in missing and len(os.environ[key].encode()) < MIN_KEY_BYTES]
+    short.extend(key for key in required[stage]
+                 if key not in missing and len(os.environ[key].encode()) < MIN_KEY_BYTES)
     if missing or short:
         problems = []
         if missing:
@@ -273,10 +297,10 @@ def require_stage_credentials(stage):
             problems.append(f"shorter than {MIN_KEY_BYTES} bytes: " + ", ".join(short))
         raise ValueError(f"{stage} credential setup is incomplete ({'; '.join(problems)}). "
                          "Set or expose the named Actions secrets in the owning repository "
-                         "(organization secrets are supported). Diagnostics may instead use the "
-                         "DIAGNOSTICS_ENCRYPTION_RECIPIENT public Actions variable; "
+                         "or organization (repository values take priority). Diagnostics may optionally "
+                         "use DIAGNOSTICS_ENCRYPTION_RECIPIENT or DIAGNOSTICS_ENCRYPTION_KEY; "
                          "see docs/ci-fullruns.md#minimum-setup.")
-    return {"stage": stage, "status": "credentials-present"}
+    return {"stage": stage, "status": "credentials-present", "diagnostics_retention": diagnostics_mode}
 
 
 def write_json(path, value):
@@ -303,7 +327,7 @@ def main(argv=None):
     p.add_argument("--config", default=".github/fullrun.json")
     p.add_argument("--output", required=True)
     k = sub.add_parser("check-credentials")
-    k.add_argument("--stage", choices=("games", "archives", "install", "seed"), required=True)
+    k.add_argument("--stage", choices=("install",), required=True)
     c = sub.add_parser("complete")
     c.add_argument("--report", required=True)
     c.add_argument("--guide", required=True)
@@ -315,9 +339,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
-            raw = os.environ.get("REQUEST_WRITE_CACHE", "false").lower()
-            if raw not in ("true", "false"):
-                raise ValueError("write_cache must be boolean")
             event = os.environ["GITHUB_EVENT_NAME"]
             payload_path = os.environ.get("GITHUB_EVENT_PATH")
             payload = json.loads(Path(payload_path).read_text()) if payload_path else {}
@@ -330,15 +351,14 @@ def main(argv=None):
                 own_sha = exact_sha(pull.get("head", {}).get("sha", ""))
             policy = workflow_policy(event, payload,
                 json.loads(os.environ.get("FULLRUN_DEFAULTS", "{}")),
-                os.environ.get("REQUEST_INSTALL_PROFILE", ""), os.environ.get("REQUEST_DOWNLOAD_MODE", ""))
+                os.environ.get("REQUEST_INSTALL_PROFILE", ""))
             operation = os.environ.get("REQUEST_OPERATION") or ("check" if policy["install_profile"] == "quick" else "full")
             value = plan(json.loads(Path(args.config).read_text()), os.environ["GITHUB_REPOSITORY"],
                          own_sha, os.environ.get("REQUEST_COUNTERPART_SHA", ""),
                          operation, os.environ.get("REQUEST_GAME", "both"),
-                         os.environ.get("REQUEST_MODE", "both"), raw == "true", event, trusted_pull)
+                         os.environ.get("REQUEST_MODE", "both"), False, event, trusted_pull)
             value.update(policy)
             value["claim"] = ("workflow-contract-only" if operation == "check" else
-                              "verified-public-input-retention" if operation == "retain-inputs" else
                               policy["install_profile"] + "-installation")
             value.pop("plan_id", None)
             value["plan_id"] = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
@@ -350,9 +370,10 @@ def main(argv=None):
             value = require_complete(json.loads(Path(args.report).read_text()), args.mode, digest)
         else:
             value = aggregate(args.operation, json.loads(os.environ.get("NEEDS_JSON", "{}")),
-                              require_downloader=os.environ.get("REQUIRE_DOWNLOADER", "false") == "true",
                               require_comparison=os.environ.get("REQUIRE_COMPARISON", "false") == "true",
-                              require_production=os.environ.get("REQUIRE_PRODUCTION", "false") == "true")
+                              require_production=os.environ.get("REQUIRE_PRODUCTION", "false") == "true",
+                              require_lint=os.environ.get("REQUIRE_LINT", "false") == "true",
+                              require_acquire=os.environ.get("REQUIRE_ACQUIRE", "false") == "true")
         if args.command != "check-credentials":
             write_json(args.output, value)
         print(json.dumps(value, sort_keys=True))

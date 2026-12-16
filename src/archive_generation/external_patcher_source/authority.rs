@@ -74,7 +74,8 @@ fn load_originals() -> Result<BTreeMap<String, Original>> {
         );
         let mut raw = Guide::parse(std::str::from_utf8(guide)?, "md")?;
         draft::generate(&mut raw);
-        let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&raw)?, "json")?;
+        let canonical =
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(&raw)?, "json")?;
         ensure!(
             canonical.components.len() == count && raw.components.len() == count,
             "External complete original inventory differs"
@@ -153,6 +154,11 @@ fn core(component: &Component) -> Result<Value> {
         fields.remove(key);
     }
     Ok(value)
+}
+pub(super) fn owner_metadata(guid: &str) -> Result<Option<(String, String, String)>> {
+    Ok(originals()?
+        .get(guid)
+        .map(|o| (o.game.clone(), o.guide_sha.clone(), o.plan_sha.clone())))
 }
 pub(super) fn context(component: &Component) -> Result<Option<Context>> {
     let bindings = [

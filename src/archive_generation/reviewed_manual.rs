@@ -61,7 +61,7 @@ const BOOKS: [BookSpec; 9] = [
     BookSpec {
         filename: "reviewed_manual_k1.json",
         content: include_str!("reviewed_manual_k1.json"),
-        sha256: "b04b7331b5001f81698feb5571460ea9e2e486d032956abb22967d704254c338",
+        sha256: "38a1231f12632d0765b9741343db92ee5858f27405ab2bdb8667119ad71e8d6b",
         guide_sha256: "44067788c6cb7a83b38d468817f273ce5cc901cd5e000c0f9ff65f8af15fc6ed",
         plan_sha256: "1b402ba085625c4863795069eaacaef0f53e8ea7179e56a5bd150d88eb9c0a74",
         count: 66,
@@ -804,7 +804,7 @@ fn community_source(recipe: &Recipe) -> Result<&'static CommunitySource> {
         draft::generate(&mut guide);
         ensure!(guide.components.len() == count, "Community Patch original source inventory differs");
         let raw = serde_json::to_value(&guide.components[index])?;
-        let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&guide)?, "json")?;
+        let canonical = Guide::parse_preserving_selection_quiet(&serde_json::to_string(&guide)?, "json")?;
         let canonical = canonical.components[index].clone();
         let plan: Value = serde_json::from_slice(plan)?;
         ensure!(plan["guide_sha256"] == guide_sha, "Community Patch original plan guide differs");
@@ -1011,7 +1011,7 @@ fn canonical_context(recipe: &Recipe, component: &Component) -> Result<Component
     if community_guid(&recipe.component_guid) {
         community_source(recipe)?;
     }
-    let guide = Guide::parse_preserving_selection(
+    let guide = Guide::parse_preserving_selection_quiet(
         &serde_json::to_string(&recipe.raw_input_component)?,
         "json",
     )?;

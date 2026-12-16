@@ -602,7 +602,9 @@ pub struct Engine {
     files: BTreeMap<String, (PathBuf, Content)>,
     authoring_inputs: Vec<(PathBuf, PathBuf)>,
     exact_patcher_prediction: bool,
+    unobserved_external_installer_effects: bool,
     filesystem_trace: Option<filesystem_trace::Trace>,
+    prediction_projection: Option<patcher_prediction::PredictionProjection>,
     directories: BTreeMap<String, PathBuf>,
     selection_directory_stamps: BTreeMap<PathBuf, String>,
     install: bool,
@@ -618,6 +620,7 @@ pub struct Engine {
     stage_managed_writes: bool,
     selected: BTreeSet<crate::guid::Identity>,
     completed: BTreeSet<crate::guid::Identity>,
+    verified_completed_prefix: bool,
     checkpoint_completed: BTreeSet<crate::guid::Identity>,
     completed_source_definitions: BTreeMap<crate::guid::Identity, Component>,
     supplemental_source_guide: Option<Guide>,
@@ -842,7 +845,9 @@ impl Engine {
             files: BTreeMap::new(),
             authoring_inputs: Vec::new(),
             exact_patcher_prediction: false,
+            unobserved_external_installer_effects: false,
             filesystem_trace: None,
+            prediction_projection: None,
             directories: BTreeMap::new(),
             selection_directory_stamps: BTreeMap::new(),
             install: false,
@@ -855,6 +860,7 @@ impl Engine {
             stage_managed_writes: false,
             selected: BTreeSet::new(),
             completed: BTreeSet::new(),
+            verified_completed_prefix: false,
             checkpoint_completed: BTreeSet::new(),
             completed_source_definitions: BTreeMap::new(),
             supplemental_source_guide: None,
@@ -951,18 +957,33 @@ impl Engine {
         game: Option<crate::game::Detected>,
         action: crate::selection::Action,
     ) -> Result<(crate::selection::Outcome, crate::selection::Availability)> {
+        self.select_available_with_completed(components, game, action, &[])
+    }
+
+    pub fn select_available_with_completed(
+        &self,
+        components: &mut [Component],
+        game: Option<crate::game::Detected>,
+        action: crate::selection::Action,
+        completed: &[String],
+    ) -> Result<(crate::selection::Outcome, crate::selection::Availability)> {
         let mut candidate = Guide {
             components: components.to_vec(),
             ..Guide::default()
         };
-        let initial = self.selection_availability(&candidate)?;
+        let initial = self.selection_availability_with_completed(&candidate, completed)?;
+        let before = selected_guid_keys(&candidate);
         crate::selection::apply_available(
             &mut candidate.components,
             game,
             action.clone(),
             &initial,
         )?;
-        let availability = self.selection_availability(&candidate)?;
+        let availability = if selected_guid_keys(&candidate) == before {
+            initial
+        } else {
+            self.selection_availability_with_completed(&candidate, completed)?
+        };
         let outcome = crate::selection::apply_available(components, game, action, &availability)?;
         Ok((outcome, availability))
     }
@@ -970,11 +991,29 @@ impl Engine {
     /// Inspect archive inputs using the install engine's path and archive rules.
     /// No extraction, external process, selection mutation, or game write occurs.
     pub fn selection_availability(&self, guide: &Guide) -> Result<crate::selection::Availability> {
+        self.selection_availability_with_completed(guide, &[])
+    }
+
+    pub fn selection_availability_with_completed(
+        &self,
+        guide: &Guide,
+        completed: &[String],
+    ) -> Result<crate::selection::Availability> {
         self.verify_selection_directories()?;
-        fn owners<'a>(components: &'a [Component], out: &mut Vec<&'a Component>) {
+        fn owners<'a>(
+            components: &'a [Component],
+            completed: &[String],
+            out: &mut Vec<&'a Component>,
+        ) {
             for component in components {
+                if completed
+                    .iter()
+                    .any(|id| crate::guid::eq_ascii(id, &component.guid))
+                {
+                    continue;
+                }
                 out.push(component);
-                owners(&component.options, out);
+                owners(&component.options, completed, out);
             }
         }
         fn contains(component: &Component, guid: &str) -> bool {
@@ -1003,7 +1042,7 @@ impl Engine {
             Ok(())
         }
         let mut components = Vec::new();
-        owners(&guide.components, &mut components);
+        owners(&guide.components, completed, &mut components);
         let mut failures = Vec::new();
         let mut inspected_stamps = BTreeMap::<PathBuf, String>::new();
         let mut archives =
@@ -2614,7 +2653,27 @@ impl Engine {
             self.checkpoint_resume.is_none() || self.component_checkpoints,
             "Checkpoint resume requires component checkpoints"
         );
-        let resume_plan = if let Some(request) = &self.checkpoint_resume {
+        let effective_resume = if let Some(request) = &self.checkpoint_resume {
+            Some((request.clone(), false))
+        } else {
+            recovery::ensure_clean(&self.settings.roots)?;
+            if self.component_checkpoints && !self.completed.is_empty() {
+                crate::checkpoint::Store::open(&self.settings.roots)?
+                    .completion_expected_head()?
+                    .map(|expected| {
+                        (
+                            crate::checkpoint::ResumeRequest {
+                                expected,
+                                accept_source_changes: false,
+                            },
+                            true,
+                        )
+                    })
+            } else {
+                None
+            }
+        };
+        let resume_plan = if let Some((request, require_exact_prefix)) = effective_resume {
             let definitions = guide
                 .ordered()?
                 .iter()
@@ -2629,7 +2688,7 @@ impl Engine {
             let store = crate::checkpoint::Store::open(&self.settings.roots)?;
             let backend_binding = self.checkpoint_backend_binding(guide)?;
             let plan = store.resume_plan_with_backend(
-                request,
+                &request,
                 &definitions,
                 &participants,
                 backend_binding.as_ref(),
@@ -2646,10 +2705,17 @@ impl Engine {
                         .context("Resume prefix has no component Guid")
                 })
                 .collect::<Result<BTreeSet<_>>>()?;
-            ensure!(
-                self.completed.is_subset(&completed),
-                "Requested phase prefix advances beyond the checkpoint resume boundary"
-            );
+            if require_exact_prefix {
+                ensure!(
+                    self.completed == completed,
+                    "Requested phase prefix differs from the finalized checkpoint session"
+                );
+            } else {
+                ensure!(
+                    self.completed.is_subset(&completed),
+                    "Requested phase prefix advances beyond the checkpoint resume boundary"
+                );
+            }
             self.completed = completed;
             if !plan.source_changes.is_empty() || plan.source_root_mode_changed {
                 emit(Event {
@@ -2665,9 +2731,9 @@ impl Engine {
             }
             Some(plan)
         } else {
-            recovery::ensure_clean(&self.settings.roots)?;
             None
         };
+        self.verified_completed_prefix = resume_plan.is_some();
         // C#'s install runs the full validation pipeline first, whose Environment
         // stage refuses a game or mod folder it cannot write to.
         if let Some(message) = unwritable_root(&self.settings.roots) {
@@ -2775,6 +2841,7 @@ impl Engine {
             },
         );
         self.install = true;
+        self.prediction_projection = None;
         self.begin_filesystem_trace()?;
         if self.component_checkpoints {
             self.run_checkpointed(
@@ -3122,6 +3189,18 @@ impl Engine {
 
     fn load_selection(&mut self, guide: &Guide) {
         self.completed_source_definitions.clear();
+        if self.verified_completed_prefix
+            && !self.completed.is_empty()
+            && let Ok(all) = guide.ordered()
+        {
+            for component in all.iter().take(self.completed.len()) {
+                self.completed_source_definitions.insert(
+                    crate::guid::key_ascii(&component.guid),
+                    (*component).clone(),
+                );
+            }
+        }
+        self.unobserved_external_installer_effects = false;
         self.supplemental_source_guide = Some(guide.clone());
         self.selected = selected_guid_keys(guide);
         self.selected_names = guide
@@ -3221,12 +3300,20 @@ impl Engine {
                     }
                 }
             }
+            let has_patcher = c
+                .instructions
+                .iter()
+                .any(|instruction| instruction.action.eq_ignore_ascii_case("Patcher"));
             for predecessor in
                 crate::archive_generation::source_plan_namespace::required_predecessors(c)?
             {
                 let key = crate::guid::key_ascii(&predecessor);
                 ensure!(
-                    actual_install || self.exact_patcher_prediction || external_owner,
+                    actual_install
+                        || self.exact_patcher_prediction
+                        || external_owner
+                        || !has_patcher
+                        || self.settings.patcher_engine == PatcherEngine::OdyPatcher,
                     "Supplemental prerequisites require exact native prediction or authenticated external presence validation before source effects"
                 );
                 if actual_install {
@@ -3330,7 +3417,7 @@ impl Engine {
                     self.trace_instruction(c, n + 1, instruction, true)?;
                     continue;
                 }
-                if unobserved_external_game_effects
+                if (unobserved_external_game_effects || self.unobserved_external_installer_effects)
                     && self.defer_external_game_delete(instruction)?
                 {
                     emit(Event {
@@ -4269,12 +4356,24 @@ impl Engine {
                             Ok(_) => bail!("ExtractTo requires a physically fresh owned slot"),
                         }
                     }
-                    let entries = archive::unpack(
-                        content.path()?,
-                        &source,
-                        &self.settings.archive,
-                        &self.settings.cancelled,
-                    )?;
+                    let (entries, directories) = if i.action == "ExtractTo" {
+                        archive::unpack_with_directories(
+                            content.path()?,
+                            &source,
+                            &self.settings.archive,
+                            &self.settings.cancelled,
+                        )?
+                    } else {
+                        (
+                            archive::unpack(
+                                content.path()?,
+                                &source,
+                                &self.settings.archive,
+                                &self.settings.cancelled,
+                            )?,
+                            Vec::new(),
+                        )
+                    };
                     if i.action == "ExtractTo" {
                         ensure!(
                             !entries.is_empty(),
@@ -4288,8 +4387,59 @@ impl Engine {
                             fs::create_dir(&dest)?;
                             self.settings.roots.check(&dest)?;
                         }
-                        self.directories
-                            .insert(self.path_policy.key(&dest), dest.clone());
+                        let dest_key = self.path_policy.key(&dest);
+                        self.directories.insert(dest_key.clone(), dest.clone());
+                        for relative_dir in directories {
+                            self.check_cancelled()?;
+                            let target = self.actual(&dest.join(relative_dir));
+                            self.settings.roots.check(&target)?;
+                            self.path_policy.check_spelling(
+                                &self.settings.roots.mods,
+                                &target,
+                                &self.settings.cancelled,
+                            )?;
+                            let mut ancestor = Some(target.as_path());
+                            let mut missing = Vec::new();
+                            while let Some(dir) = ancestor {
+                                ensure!(
+                                    !self.files.contains_key(&self.path_policy.key(dir)),
+                                    "File blocks destination directory: {}",
+                                    dir.display()
+                                );
+                                let key = self.path_policy.key(dir);
+                                if key == dest_key {
+                                    break;
+                                }
+                                if !self.directories.contains_key(&key) {
+                                    missing.push(dir.to_path_buf());
+                                }
+                                ancestor = dir.parent();
+                            }
+                            missing.reverse();
+                            for dir in missing {
+                                self.check_cancelled()?;
+                                if self.install {
+                                    self.settings.roots.check(&dir)?;
+                                    match fs::create_dir(&dir) {
+                                        Ok(()) => {}
+                                        Err(error)
+                                            if error.kind()
+                                                == std::io::ErrorKind::AlreadyExists =>
+                                        {
+                                            let metadata = fs::symlink_metadata(&dir)?;
+                                            ensure!(
+                                                metadata.is_dir()
+                                                    && !metadata.file_type().is_symlink(),
+                                                "ExtractTo directory changed type"
+                                            );
+                                        }
+                                        Err(error) => return Err(error.into()),
+                                    }
+                                    self.settings.roots.check(&dir)?;
+                                }
+                                self.directories.insert(self.path_policy.key(&dir), dir);
+                            }
+                        }
                     }
                     // ExtractTo is raw extraction only. The legacy action retains
                     // its automatic configured FOMOD copies without alteration.
@@ -4576,7 +4726,6 @@ impl Engine {
                 let mut alternatives = BTreeSet::new();
                 for (path, _) in self.files.values() {
                     budget.charge(1)?;
-                    budget.text(&path.to_string_lossy())?;
                     let parent = path.parent().context("DelDuplicate file has no parent")?;
                     let parent_key = self.path_policy.key(parent);
                     // Descendants participate, but duplicate identity never crosses
@@ -4584,6 +4733,7 @@ impl Engine {
                     if parent_key != directory_key && !parent_key.starts_with(&descendant_prefix) {
                         continue;
                     }
+                    budget.text(&path.to_string_lossy())?;
                     self.settings.roots.check(path)?;
                     ensure!(
                         candidates.len() < 100_000,
@@ -4857,6 +5007,9 @@ impl Engine {
         for path in paths {
             self.check_cancelled()?;
             self.process_path(i, &path, &arguments, None, emit)?;
+        }
+        if !self.install {
+            self.unobserved_external_installer_effects = true;
         }
         Ok(())
     }
@@ -5348,6 +5501,7 @@ impl Engine {
             .validate_configured_paths()
             .map_err(|error| anyhow::anyhow!("Unsafe native patch configuration: {error}"))?;
         patcher_prepare::disable_external_compilers(&mut installer)?;
+        patcher_prepare::preserve_legacy_override_policy(contract, &mut installer)?;
         let result = installer.install(
             Some(&|| self.settings.cancelled.load(Ordering::Acquire)),
             None,

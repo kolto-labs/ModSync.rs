@@ -120,7 +120,7 @@ fn load_original() -> Result<Guide> {
     ensure!(sha(bytes) == GUIDE_SHA, "Compiled K2 guide differs");
     let mut guide = Guide::parse(std::str::from_utf8(bytes)?, "md")?;
     crate::draft::generate(&mut guide);
-    let guide = Guide::parse_preserving_selection(&serde_json::to_string(&guide)?, "json")?;
+    let guide = Guide::parse_preserving_selection_quiet(&serde_json::to_string(&guide)?, "json")?;
     ensure!(
         guide.components.len() == 151,
         "K2 source owner count differs"
@@ -181,6 +181,12 @@ pub fn bind_guide(guide: &mut Guide, profile: &str) -> Result<()> {
     bind_master(&mut candidate)?;
     candidate.metadata.insert(BINDING.into(), binding);
     *guide = candidate;
+    Ok(())
+}
+pub fn rebind_if_present(guide: &mut Guide) -> Result<()> {
+    if verify(guide)?.is_some() {
+        bind_guide(guide, PROFILE)?;
+    }
     Ok(())
 }
 pub(crate) fn verify(guide: &Guide) -> Result<Option<Value>> {

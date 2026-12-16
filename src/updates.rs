@@ -58,6 +58,10 @@ pub struct NexusModFile {
     pub category_name: String,
     #[serde(default, deserialize_with = "lowercase_optional")]
     pub md5: String,
+    #[serde(default, deserialize_with = "optional_number_to_i64")]
+    pub uploaded_timestamp: Option<i64>,
+    #[serde(default)]
+    pub uploaded_time: Option<String>,
 }
 
 /// Optional wire fields for the metadata endpoint, separate from download discovery.
@@ -71,6 +75,8 @@ pub struct NexusFileMetadata {
     pub uploaded_timestamp: Option<i64>,
     #[serde(default)]
     pub md5: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -388,6 +394,17 @@ fn api_redirect_policy(base_url: &reqwest::Url) -> reqwest::redirect::Policy {
     })
 }
 
+pub(super) fn is_loopback_base(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
 impl NexusClient {
     pub fn new(api_key: Option<String>) -> Result<Self> {
         Self::build(api_key, NEXUS_API_BASE)
@@ -411,25 +428,21 @@ impl NexusClient {
             base_url.set_path(&path);
         }
         let base_url = base_url.join("./")?;
-        let loopback = base_url.host_str().is_some_and(|host| {
-            host.eq_ignore_ascii_case("localhost")
-                || host
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback())
-        });
+        let loopback = is_loopback_base(&base_url);
         anyhow::ensure!(
             base_url.scheme() == "https" || (loopback && base_url.scheme() == "http"),
             "Nexus API base URL must use https (http is allowed only for loopback hosts)"
         );
         let redirect = api_redirect_policy(&base_url);
+        let mut builder = reqwest::blocking::Client::builder()
+            .use_rustls_tls()
+            .timeout(Duration::from_secs(60))
+            .redirect(redirect);
+        if loopback {
+            builder = builder.no_proxy();
+        }
         Ok(Self {
-            client: reqwest::blocking::Client::builder()
-                .use_rustls_tls()
-                .timeout(Duration::from_secs(60))
-                .redirect(redirect)
-                .build()?,
+            client: builder.build()?,
             base_url,
             api_key,
             daily_remaining: None,
@@ -873,11 +886,15 @@ impl NexusClient {
             .client
             .get(url)
             .header("Application-Name", "ModSync")
-            .header("Application-Version", "2.0.0a1")
+            .header("Application-Version", env!("CARGO_PKG_VERSION"))
             .header(reqwest::header::ACCEPT, "application/json")
             .header(
                 reqwest::header::USER_AGENT,
-                "ModSync/2.0.0a1 (https://github.com/arrenkaetris/ModSync.rs)",
+                concat!(
+                    "ModSync/",
+                    env!("CARGO_PKG_VERSION"),
+                    " (https://github.com/bodencrouch/ModSync.rs)"
+                ),
             );
         if let Some(key) = self.api_key.as_deref().filter(|key| !key.trim().is_empty()) {
             request = request.header("apikey", key);

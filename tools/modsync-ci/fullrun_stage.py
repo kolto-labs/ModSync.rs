@@ -1,26 +1,26 @@
 #!/usr/bin/env python3
 """Thin repository-local adapters for existing archive and install tools."""
 import argparse
+import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
-import tarfile
-import zipfile
-import artstore_client
-import fullrun_archive_manifest
+import uuid
+
 import cache
-import gui_diag
-import live_output
-import gzip
 import evidence_receipt
-import k1_widescreen_inputs
-import supplemental_public_inputs
 import fullrun_contract as contract
+import gui_diag
+import k1_widescreen_inputs
+import live_output
+import repo_identity
 
 HERE = Path(__file__).resolve().parent
 
@@ -48,11 +48,12 @@ def production_build_capability(engine, mode, output):
     artifact through the acquiring helper, then ports rechecks its source/bytes.
     Legacy, external-source and non-CI callers keep their original local build.
     """
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
     if (os.name != "posix" or not Path("/proc/self/fd").is_dir()
             or os.environ.get("GITHUB_ACTIONS") != "true"
-            or os.environ.get("GITHUB_REPOSITORY") != "kolto-labs/ModSync.rs"
-            or not os.environ.get("GITHUB_TOKEN")
-            or not os.environ.get("CACHE_ENCRYPTION_KEY")):
+            or not repo_identity.SLUG_RE.fullmatch(repo)
+            or repo != repo_identity.resolve_engine_repository()
+            or not os.environ.get("GITHUB_TOKEN")):
         return None
     import production_build
     # Actions executes PRs at a merge ref, while the owned producer builds the
@@ -80,7 +81,7 @@ def production_build_capability(engine, mode, output):
                "GITHUB_ACTIONS", "GITHUB_REPOSITORY", "GITHUB_REPOSITORY_ID", "GITHUB_REPOSITORY_OWNER_ID",
                "GITHUB_REF", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_WORKFLOW_REF",
                "GITHUB_WORKFLOW_SHA", "GITHUB_JOB", "GITHUB_EVENT_NAME", "GITHUB_API_URL",
-               "GITHUB_TOKEN", "CACHE_ENCRYPTION_KEY"}
+               "GITHUB_TOKEN", "ARTIFACT_SEAL_KEY"}
     environment = {name: value for name, value in os.environ.items() if name in allowed}
     # Only fetch's source selector changes. Consumer execution/workflow IDs and
     # SHAs remain the original Actions values; producer provenance is checked
@@ -113,16 +114,6 @@ def production_build_capability(engine, mode, output):
     return descriptor
 
 
-def selected_seed_ids(root, games):
-    import seed_archives
-    pins = seed_archives.load_pins(seed_archives.DEFAULT_PINS)
-    paths = guides(root, games)[1::2]
-    selected = sorted(item["id"] for item in cache.discover(paths) if item["id"] in pins)
-    if not selected:
-        raise ValueError("no reviewed seed pins match the requested guide scope")
-    return selected
-
-
 def guides(root, games):
     result = []
     for game in games:
@@ -133,27 +124,6 @@ def guides(root, games):
             raise ValueError("pinned guide file is unavailable")
         result.extend(["--guide", str(path)])
     return result
-
-
-def remote_options():
-    if os.environ.get("RCLONE_CONFIG_MODCACHE_ACCESS_KEY_ID") and os.environ.get("MOD_CACHE_BUCKET"):
-        bucket = os.environ["MOD_CACHE_BUCKET"]
-        if not bucket or any(c in bucket for c in "/\\:\r\n"):
-            raise ValueError("invalid cache bucket name")
-        return ["--remote", "MODCACHE:" + bucket + "/modsync-archives"]
-    return []
-
-
-def cache_key(path):
-    def stable(value):
-        if isinstance(value, dict):
-            return {key: stable(item) for key, item in value.items() if key not in ("checked_at", "imported_at")}
-        if isinstance(value, list):
-            return [stable(item) for item in value]
-        return value
-    document = json.loads(Path(path).read_text())
-    canonical = json.dumps(stable(document), sort_keys=True, separators=(",", ":")).encode()
-    return "mod-archives-" + hashlib.sha256(canonical).hexdigest()[:16]
 
 
 def identity(engine, guide_root, engine_sha, guide_sha, output):
@@ -172,15 +142,6 @@ def identity(engine, guide_root, engine_sha, guide_sha, output):
                                 "artifact_repository": os.environ.get("ARTSTORE_REPOSITORY") or os.environ.get("GITHUB_REPOSITORY"),
                                 "plan_id": os.environ.get("PLAN_ID"), "run_id": os.environ.get("GITHUB_RUN_ID"),
                                 "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"), "cross_lane_parity": "unverified"})
-
-
-def uncached_options(games):
-    options = ["--allow-uncached-by-policy", "Optional Install Assistant - Quicker TSLPatching::Quicker TSLPatching"]
-    for game in games:
-        cutscene = ("Optional Widescreen & Extended Widescreen Support Mods::Remastered Cutscenes" if game == "k1"
-                    else "Enhanced Widescreen Support Mods::K2 Cutscenes Rescaled")
-        options += ["--allow-uncached-by-policy", cutscene]
-    return options
 
 
 def native_k1_scope(guide_root):
@@ -220,276 +181,408 @@ def install_scope(args, game):
     return scope
 
 
-def source_filter(scope):
-    return [argument for identity in scope["archive_source_ids"] for argument in ("--source-id", identity)]
+def _resolve_modsync_command(engine, mode):
+    binary = Path(engine) / "target/release/modsync"
+    if binary.is_file():
+        return [str(binary)]
+    cmd = ["cargo", "run", "--locked", "--manifest-path", str(Path(engine) / "Cargo.toml"), "--release"]
+    if mode == "cli":
+        cmd.append("--no-default-features")
+    return [*cmd, "--bin", "modsync", "--"]
 
 
-def downloader_validation(args, games):
-    """Describe real provider attempts separately from verified cache reuse."""
-    mode = getattr(args, "download_mode", "cache-first")
-    scopes = {game: install_scope(args, game) for game in games}
-    selected = {identity for scope in scopes.values() for identity in scope["archive_source_ids"]}
-    attempted, downloaded, fallback, policies, valid, seen = set(), set(), set(), set(), set(), set()
-    failures = []
-    for game, scope in scopes.items():
-        path = Path(args.output) / ("verify-%s.json" % game)
-        try:
-            if path.is_symlink() or path.stat().st_size > 32 * 1024 * 1024:
-                raise ValueError("unsafe downloader report")
-            report = json.loads(path.read_text())
-            entries = report["entries"]
-            expected = set(scope["archive_source_ids"])
-            if (report.get("command") != "restore" or report.get("ok") is not True
-                    or len(entries) != len(expected) or {entry["id"] for entry in entries} != expected):
-                raise ValueError("downloader source coverage differs")
-            for entry in entries:
-                identity = entry["id"]
-                seen.add(identity)
-                if entry.get("status") == cache.UNCACHED_SKIPPED:
-                    if identity not in scope["non_acquisition_policy_source_ids"]:
-                        raise ValueError("Required archive cannot be waived as a policy helper")
-                    policies.add(identity)
-                    continue
-                acquisition = entry.get("acquisition", {})
-                if entry.get("status") != "restored" or acquisition.get("download_mode") != mode:
-                    raise ValueError("downloader input is not verified for the requested mode")
-                valid.add(identity)
-                if acquisition.get("provider_attempted") is True:
-                    attempted.add(identity)
-                elif (acquisition.get("provider_outcome") in ("downloaded", "cached-fallback")
-                        or acquisition.get("provider_downloaded") is True
-                        or acquisition.get("valid_cache_fallback") is True):
-                    raise ValueError("Downloader outcome lacks a real provider attempt")
-                if (acquisition.get("provider_outcome") == "downloaded"
-                        or acquisition.get("provider_downloaded") is True):
-                    downloaded.add(identity)
-                if (acquisition.get("provider_outcome") == "cached-fallback"
-                        or acquisition.get("valid_cache_fallback") is True):
-                    fallback.add(identity)
-        except (OSError, ValueError, KeyError, TypeError):
-            failures.append(game)
-    missing = selected - valid - policies
-    unattempted = selected - attempted - policies if mode == "refresh" else set()
-    passed = not failures and not missing and not unattempted and seen == selected
-    return {"schema_version": 1, "status": "passed" if passed else "failed",
-        "install_profile": getattr(args, "install_profile", "minimal"), "download_mode": mode,
-        "selected_source_ids": sorted(selected), "provider_attempted_source_ids": sorted(attempted),
-        "valid_cache_fallback_source_ids": sorted(fallback), "downloaded_source_ids": sorted(downloaded),
-        "non_acquisition_policy_source_ids": sorted(policies),
-        "non_archive_provenance_source_ids": sorted({identity for scope in scopes.values()
-            for identity in scope["non_archive_provenance_source_ids"]}),
-        "missing_verified_source_ids": sorted(missing), "unattempted_required_source_ids": sorted(unattempted),
-        "incomplete_games": failures,
-        "claim": "provider attempts and verified cache fallback; cache/artifact reads are not provider downloads"}
-
-
-def refresh(args, games):
-    try:
-        refresh_archives(args, games)
-    finally:
-        validation = downloader_validation(args, games)
-        contract.write_json(Path(args.output) / "downloader-validation.json", validation)
-        contract.emit_outputs({"download_validation": validation["status"]})
-    if validation["status"] != "passed":
-        raise ValueError("Downloader validation did not cover the requested profile and mode")
-
-
-def restore_with_public_supplement(command, log, args, game, destination, report_path, map_path,
-                                   source_ids=None):
-    """Repair only the pinned public K2 source group after the normal restore."""
-    def identity(path):
-        try:
-            info = Path(path).stat()
-            return info.st_ino, info.st_size, info.st_mtime_ns
-        except FileNotFoundError:
-            return None
-
-    before = (identity(report_path), identity(map_path)) if game == "k2" else None
-    failure = None
-    try:
-        checked(command, log)
-    except ValueError as error:
-        failure = error
-    if (game == "k2" and (source_ids is None or supplemental_public_inputs.SOURCE_ID in source_ids)
-            and supplemental_public_inputs.applies(args.guides)):
-        # A failed restore may be repaired only from this invocation's newly
-        # written records. The helper also rejects every unrelated failure.
-        if failure is not None and (identity(report_path) in (None, before[0])
-                                    or identity(map_path) in (None, before[1])):
-            raise failure
-        return supplemental_public_inputs.ensure(args.guides, destination, args.cache,
-            report_path, map_path, Path(args.output) / "k2-supplemental-public-inputs.json",
-            download_mode=getattr(args, "download_mode", "cache-first"))
-    if failure is not None:
-        raise failure
-    return None
-
-
-def refresh_archives(args, games):
-    guides(args.guides, games)
-    scopes = {game: install_scope(args, game) for game in games}
-    fullrun_archive_manifest.recover(args.cache, args.guides, games)
-    cache_root = Path(args.cache)
-    cache_root.parent.mkdir(parents=True, exist_ok=True)
-    evidence = Path(args.output)
-    receipts = []
-    k1_auxiliary_verified = False
-    # Restore verifies every required archive; the cache cap is a storage policy,
-    # never permission to count an unfetched OVER_LIMIT object as verified.
-    for game in games:
-        scope = scopes[game]
-        contract.write_json(evidence / ("install-profile-%s.json" % game), scope)
-        report_path = evidence / ("verify-%s.json" % game)
-        with tempfile.TemporaryDirectory(prefix="archive-verification-", dir=cache_root.parent) as temporary:
-            map_path = evidence / ("verify-%s-archive-map.json" % game)
-            restore_with_public_supplement([sys.executable, str(HERE / "cache.py"), "restore", *guides(args.guides, [game]),
-                     "--cache-dir", args.cache, "--destination", temporary, "--report", str(report_path),
-                     "--download-mode", getattr(args, "download_mode", "cache-first"),
-                     *source_filter(scope),
-                     *(["--archive-map", str(map_path)] if game == "k2" else []),
-                     *uncached_options([game]), *remote_options()], evidence / ("verify-%s-private.log" % game),
-                     args, game, Path(temporary), report_path, map_path, scope["archive_source_ids"])
-            report = json.loads(report_path.read_text())
-            entries = report.get("entries")
-            expected = set(scope["archive_source_ids"])
-            if (report.get("ok") is not True or not isinstance(entries, list) or not entries
-                    or len(entries) != len(expected) or {entry.get("id") for entry in entries} != expected
-                    or any(entry.get("status") not in ("restored", cache.UNCACHED_SKIPPED) for entry in entries)):
-                raise ValueError("Archive verification did not restore every required guide input")
-            receipts.append({"game": game, "restored": sum(entry["status"] == "restored" for entry in entries),
-                             "policy_skipped": sum(entry["status"] == cache.UNCACHED_SKIPPED for entry in entries),
-                             "install_profile": scope["profile"], "selected_owner_count": scope["selected_count"],
-                             "original_definition_count": scope["source_definition_count"],
-                             "selected_archive_sources": len(expected)})
-            if scope["requires_k1_widescreen_inputs"] and native_k1_scope(args.guides):
-                auxiliary = k1_widescreen_inputs.ensure(
-                    Path(temporary), cache_root, evidence / "k1-native-inputs.json",
-                    download_mode=getattr(args, "download_mode", "cache-first"))
-                if auxiliary.get("ok") is not True:
-                    raise ValueError("Pinned K1 native inputs unavailable; inspect encrypted acquisition evidence")
-                receipts[-1]["native_widescreen_inputs_verified"] = 6
-                k1_auxiliary_verified = True
-    manifest_path = cache_root / "manifest.json"
-    document = json.loads(manifest_path.read_text())
-    cache.prune(cache_root, document, 2684354560)
-    key = cache_key(manifest_path)
-    if k1_auxiliary_verified:
-        # An existing immutable cache key cannot acquire new auxiliary objects.
-        identity = key + k1_widescreen_inputs.PROFILE_SHA256 + k1_widescreen_inputs.GALAXY_PROFILE_SHA256
-        key = "mod-archives-" + hashlib.sha256(identity.encode()).hexdigest()[:16]
-    # A partial-profile object set must not occupy an exhaustive immutable cache
-    # key merely because both retained the complete original manifest metadata.
-    profile_identity = json.dumps({game: {"policy_sha256": scope["policy_sha256"],
-        "profile": scope["profile"], "sources": scope["archive_source_ids"]}
-        for game, scope in scopes.items()}, sort_keys=True, separators=(",", ":"))
-    key = "mod-archives-" + hashlib.sha256((key + profile_identity).encode()).hexdigest()[:16]
-    contract.emit_outputs({"archive_cache_key": key})
-    contract.write_json(evidence / "cache-receipt.json", {
-        "archive_cache_key": key, "games": games, "status": "verified", "verification": receipts,
-        "install_profile": getattr(args, "install_profile", "minimal"),
-        "download_mode": getattr(args, "download_mode", "cache-first")})
-
-
-def object_cache_prune_scope(root, archives, protected, runner_temp, actions, runner_environment):
-    """Pure scope gate: this opt-in cleanup belongs only to an isolated hosted lane."""
-    if actions != "true" or runner_environment != "github-hosted":
-        raise ValueError("Object-cache pruning requires an explicit GitHub-hosted lane")
-    if (not runner_temp.is_absolute() or runner_temp == Path("/")
-            or not root.is_absolute() or root == runner_temp or not root.is_relative_to(runner_temp)):
-        raise ValueError("Object-cache pruning requires a strict RUNNER_TEMP child")
-    for destination in (archives, *protected):
-        if root == destination or root.is_relative_to(destination) or destination.is_relative_to(root):
-            raise ValueError("Object cache overlaps a consumer or evidence directory")
-
-
-def prune_restored_object_cache(args, archives, report_path, map_path):
-    """Release only ephemeral hash objects after independent archive copies are admitted."""
-    raw_temp = os.environ.get("RUNNER_TEMP", "")
-    if not raw_temp:
-        raise ValueError("Object-cache pruning requires RUNNER_TEMP")
-    declared_temp, declared_cache = Path(raw_temp), Path(args.cache)
-    if (not declared_temp.is_absolute() or not declared_cache.is_absolute()
-            or ".." in declared_temp.parts or ".." in declared_cache.parts):
-        raise ValueError("Object-cache pruning paths must be absolute without parent traversal")
-    # Check before resolving: symlinks must not authorize a different ephemeral root.
-    for path in (declared_temp, declared_cache):
-        for part in (path, *path.parents):
-            if part.is_symlink():
-                raise ValueError("Object-cache pruning refuses symlinked paths")
-    runner_temp = declared_temp.resolve(strict=True)
-    root, archives = declared_cache.resolve(strict=True), Path(archives).resolve(strict=True)
-    protected = tuple(Path(path).resolve(strict=True) for path in
-                      (args.game_dir, args.work_dir, args.output))
-    object_cache_prune_scope(root, archives, protected, runner_temp,
-                             os.environ.get("GITHUB_ACTIONS"), os.environ.get("RUNNER_ENVIRONMENT"))
-    objects, manifest_path = root / "objects", root / "manifest.json"
-    if (objects.is_symlink() or not objects.is_dir() or manifest_path.is_symlink()
-            or not manifest_path.is_file()):
-        raise ValueError("Object-cache pruning requires a regular cache and manifest")
-    provenance_paths = (manifest_path, report_path, map_path)
-    if any(path.is_symlink() or not path.is_file() for path in provenance_paths):
-        raise ValueError("Object-cache pruning requires retained regular provenance files")
-    provenance = {path: path.read_bytes() for path in provenance_paths}
-    manifest, report, mapping = (json.loads(provenance[path]) for path in provenance_paths)
-    if (manifest.get("schema") != 1 or not isinstance(manifest.get("entries"), dict)
-            or report.get("ok") is not True or report.get("command") != "restore"
-            or not isinstance(report.get("entries"), list) or not isinstance(mapping, dict)):
-        raise ValueError("Object-cache pruning requires a successful complete restore report")
-    restored = {}
-    for entry in report["entries"]:
-        if entry.get("status") != "restored":
+def _plan_acquisition_items(scope, guide_file):
+    items = cache.discover([str(guide_file)])
+    retained_ids = None if scope is None else set(scope["archive_source_ids"])
+    retained = [item for item in items if retained_ids is None or item["id"] in retained_ids]
+    skipped_steps = []
+    acquirable = []
+    for item in retained:
+        reason = cache.uncached_reason(item)
+        if reason:
+            for step in cache.referencing_steps(item):
+                if step.get("section") and step.get("heading"):
+                    skipped_steps.append({
+                        "guide": str(guide_file),
+                        "section": step["section"],
+                        "heading": step["heading"],
+                        "url": item["url"],
+                        "reason": "intentionally not cached by policy: " + reason,
+                    })
             continue
-        files = entry.get("files", [{"file": entry.get("file"), "sha256": entry.get("sha256")}])
+        acquirable.append(item)
+    return acquirable, skipped_steps
+
+
+def _safe_archive_name(name):
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or "/" in name or "\\" in name or "\x00" in name):
+        raise ValueError("unsafe acquired archive filename")
+    return name
+
+
+def _digest_files(paths, max_workers=None):
+    if not paths:
+        return []
+    workers = min(8, (os.cpu_count() or 4) * 2) if max_workers is None else max_workers
+    if len(paths) <= 1 or workers <= 1:
+        return [cache.digest(path) for path in paths]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(workers, len(paths))) as pool:
+        return list(pool.map(cache.digest, paths))
+
+
+def _verify_acquired_archives(archives_dir, restore_path, map_path, scope, guide_file):
+    if archives_dir.is_symlink() or not archives_dir.is_dir():
+        raise ValueError("acquired archives directory is missing or unsafe")
+    for meta_path in (restore_path, map_path):
+        if meta_path.is_symlink() or not meta_path.is_file():
+            raise ValueError("acquired metadata file is missing or unsafe")
+    archives_root = archives_dir.resolve(strict=True)
+    restore_data = json.loads(restore_path.read_text(encoding="utf-8"))
+    map_data = json.loads(map_path.read_text(encoding="utf-8"))
+    if (not isinstance(restore_data, dict) or restore_data.get("ok") is not True
+            or not isinstance(restore_data.get("entries"), list)
+            or not isinstance(restore_data.get("skipped_steps"), list)
+            or restore_data.get("unavailable_steps") != []
+            or not isinstance(map_data, dict)):
+        raise ValueError("acquired restore or archive-map metadata is invalid")
+    acquirable, expected_skipped = _plan_acquisition_items(scope, guide_file)
+    expected_skip_tuples = [
+        (step["section"], step["heading"], step["url"], step["reason"])
+        for step in expected_skipped
+    ]
+    actual_skip_tuples = []
+    for step in restore_data["skipped_steps"]:
+        if (not isinstance(step, dict)
+                or any(not isinstance(step.get(key), str) or not step[key].strip()
+                       for key in ("guide", "section", "heading", "url", "reason"))
+                or Path(step["guide"]).name != guide_file.name):
+            raise ValueError("acquired skipped_steps entry is invalid")
+        actual_skip_tuples.append(
+            (step["section"], step["heading"], step["url"], step["reason"])
+        )
+    if sorted(actual_skip_tuples) != sorted(expected_skip_tuples):
+        raise ValueError("acquired skipped_steps do not match current guide scope")
+
+    by_id = {}
+    for entry in restore_data["entries"]:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            raise ValueError("invalid entry in acquired restore report")
+        if entry["id"] in by_id:
+            raise ValueError("duplicate entry in acquired restore report: " + entry["id"])
+        by_id[entry["id"]] = entry
+    expected_ids = {item["id"] for item in acquirable}
+    if set(by_id) != expected_ids:
+        raise ValueError("acquired bundle entry inventory does not match expected guide scope")
+
+    verified = {}
+    expected_map_keys = set()
+    to_hash = []
+    for item in acquirable:
+        entry = by_id[item["id"]]
+        if (entry.get("status") != "restored"
+                or cache.link_key(entry.get("url", "")) != cache.link_key(item["url"])):
+            raise ValueError("acquired archive entry is incomplete for " + item["id"])
+        files = entry.get("files")
         if not isinstance(files, list) or not files:
-            raise ValueError("Restored archive file evidence is missing")
+            raise ValueError("acquired entry has no verified files for " + item["id"])
+        url_key = cache.link_key(item["url"])
+        expected_map_keys.add(url_key)
+        mapped = map_data.get(url_key)
+        names = []
         for record in files:
-            name, checksum = record.get("file"), record.get("sha256")
-            if (not isinstance(name, str) or name != name.strip() or name in ("", ".", "..")
-                    or len(name) > 255 or any(char in name for char in ("/", "\\"))
-                    or any(ord(char) < 32 or ord(char) == 127 for char in name)
-                    or not isinstance(checksum, str) or cache.SHA256.fullmatch(checksum) is None):
-                raise ValueError("Restored archive file identity is unsafe")
-            path = archives / name
-            if path.is_symlink() or not path.is_file() or path.resolve().parent != archives:
-                raise ValueError("An independent restored archive is missing")
-            source = objects / checksum
-            if source.exists() and os.path.samefile(source, path):
-                raise ValueError("Restored archive must be independent of the disposable object cache")
-            info = path.stat()
-            restored[path] = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns)
-    if not restored:
-        raise ValueError("No independently restored archive copies were admitted")
-    for values in mapping.values():
-        values = [values] if isinstance(values, str) else values
-        if not isinstance(values, list) or any(archives / str(name) not in restored for name in values):
-            raise ValueError("Archive-map consumer input is not in the successful restore report")
-    candidates = []
-    for path in objects.iterdir():
-        if path.is_symlink():
-            raise ValueError("Object-cache pruning refuses symlinked object entries")
-        if cache.SHA256.fullmatch(path.name):
-            info = path.stat()
-            if not stat.S_ISREG(info.st_mode):
-                raise ValueError("Object-cache pruning refuses nonregular hash entries")
-            candidates.append(info.st_size)
-    cache.prune(root, manifest, 0)
-    if any(cache.SHA256.fullmatch(path.name) for path in objects.iterdir()):
-        raise ValueError("Ephemeral hash-object pruning did not finish")
-    if any(path.read_bytes() != data for path, data in provenance.items()):
-        raise ValueError("Object-cache pruning changed provenance")
-    for path, expected in restored.items():
-        info = path.stat()
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns) != expected:
-            raise ValueError("Object-cache pruning changed an admitted archive")
-    contract.write_json(Path(args.output) / "object-cache-prune.json", {
-        "schema_version": 1, "status": "ephemeral-hash-objects-pruned",
-        "objects_pruned": len(candidates), "object_bytes_released": sum(candidates),
-        "retained_archive_files": len(restored), "retained_archive_bytes": sum(info[2] for info in restored.values()),
-        "manifest_sha256": hashlib.sha256(provenance[manifest_path]).hexdigest(),
-        "restore_report_sha256": hashlib.sha256(provenance[report_path]).hexdigest(),
-        "archive_map_sha256": hashlib.sha256(provenance[map_path]).hexdigest()})
-    print("Released %d bytes from %d ephemeral hash objects; retained %d independent archive files"
-          % (sum(candidates), len(candidates), len(restored)), flush=True)
+            if not isinstance(record, dict):
+                raise ValueError("invalid file record in acquired restore report")
+            name = _safe_archive_name(record.get("file"))
+            expected_sha = record.get("sha256")
+            expected_size = record.get("size")
+            if (not isinstance(expected_sha, str) or not cache.SHA256.fullmatch(expected_sha)
+                    or type(expected_size) is not int or expected_size < 0):
+                raise ValueError("invalid checksum or size in acquired restore report")
+            names.append(name)
+            prior = verified.get(name)
+            if prior is not None:
+                if prior != (expected_sha, expected_size):
+                    raise ValueError("conflicting file metadata for " + name)
+                continue
+            fpath = archives_dir / name
+            if fpath.is_symlink() or not fpath.is_file() or fpath.resolve().parent != archives_root:
+                raise ValueError("acquired archive path is missing or unsafe: " + name)
+            actual_size = fpath.lstat().st_size
+            if actual_size != expected_size:
+                raise ValueError("acquired archive integrity check failed for " + name)
+            verified[name] = (expected_sha, actual_size)
+            to_hash.append((name, fpath, expected_sha))
+        expected_mapped = names[0] if len(names) == 1 else names
+        if mapped != expected_mapped:
+            raise ValueError("acquired archive-map mismatch for " + item["id"])
+    for (name, _, expected_sha), actual_sha in zip(to_hash, _digest_files([p for _, p, _ in to_hash])):
+        if actual_sha != expected_sha:
+            raise ValueError("acquired archive integrity check failed for " + name)
+    if set(map_data) != expected_map_keys:
+        raise ValueError("acquired archive-map contains unexpected entries")
+    for child in archives_dir.iterdir():
+        if child.is_symlink() or not child.is_file():
+            raise ValueError("acquired archives directory contains non-file entry")
+    return verified, restore_data, map_data
+
+
+def _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=4):
+    archives_dir = work / "archives"
+    archives_dir.mkdir(parents=True, exist_ok=True)
+    settings_dir = work / "settings"
+    settings_dir.mkdir(parents=True, exist_ok=True)
+    acquirable, skipped_steps = _plan_acquisition_items(scope, guide_file)
+    components = []
+    for item in acquirable:
+        components.append({
+            "Guid": str(uuid.uuid5(uuid.NAMESPACE_URL, item["id"])),
+            "Name": item["id"][:16],
+            "Author": "Guide",
+            "Category": [],
+            "Language": [],
+            "ResourceRegistry": {item["url"]: {}},
+            "ExcludedDownloads": [],
+            "Dependencies": [],
+            "Restrictions": [],
+            "InstallBefore": [],
+            "InstallAfter": [],
+            "IsSelected": True,
+            "Instructions": [],
+            "Options": [],
+            "WidescreenOnly": False,
+        })
+    if (scope is None or scope.get("requires_k1_widescreen_inputs")) and native_k1_scope(args.guides):
+        for pin in k1_widescreen_inputs._pins():
+            pin_url = k1_widescreen_inputs.SOURCES[pin["role"]][0]
+            components.append({
+                "Guid": str(uuid.uuid5(uuid.NAMESPACE_URL, "k1-aux:" + pin["sha256"])),
+                "Name": pin["role"],
+                "Author": "Guide",
+                "Category": [],
+                "Language": [],
+                "ResourceRegistry": {
+                    pin_url: {
+                        "ContentHashSHA256": pin["sha256"],
+                        "Files": {pin["filename"]: True},
+                    }
+                },
+                "ExcludedDownloads": [],
+                "Dependencies": [],
+                "Restrictions": [],
+                "InstallBefore": [],
+                "InstallAfter": [],
+                "IsSelected": True,
+                "Instructions": [],
+                "Options": [],
+                "WidescreenOnly": False,
+            })
+    acquire_input = work / "acquire-input.json"
+    contract.write_json(acquire_input, components)
+    acquire_log = temp / "acquire-private.log"
+    fetch_cmd = [
+        *modsync_cmd, "fetch-downloads", "--workers", str(workers), "--input", str(acquire_input),
+        "--source-dir", str(archives_dir), "--settings-dir", str(settings_dir),
+        "--progress-json", "--fomod-skip", "--non-interactive",
+    ]
+    try:
+        checked(fetch_cmd, acquire_log, env=installer_environment())
+    except (ValueError, subprocess.CalledProcessError):
+        # One retry pass recovers transient tracker/network stalls while skipping already-verified files.
+        if any(archives_dir.iterdir()):
+            checked(fetch_cmd, acquire_log, env=installer_environment())
+        else:
+            raise
+    summary = None
+    if acquire_log.is_file():
+        for raw_line in acquire_log.read_text(encoding="utf-8", errors="replace").splitlines():
+            raw_line = raw_line.strip()
+            if not raw_line.startswith("{"):
+                continue
+            try:
+                parsed = json.loads(raw_line)
+            except ValueError:
+                continue
+            if isinstance(parsed, dict) and parsed.get("type") == "summary":
+                summary = parsed.get("summary")
+    if components and summary is None:
+        raise ValueError("acquisition summary missing")
+    report_data = (summary or {}).get("report", {})
+    by_link = {}
+    for outcome in report_data.get("outcomes", []):
+        if outcome.get("status") != "completed":
+            raise ValueError("modsync fetch-downloads did not complete all required archives")
+        url_key = cache.link_key(outcome["registryUrl"])
+        fname = outcome.get("filename") or (Path(outcome["path"]).name if outcome.get("path") else None)
+        if not fname:
+            raise ValueError("completed download lacks filename")
+        src_kind = ((outcome.get("source") or {}).get("kind")) or "origin"
+        if src_kind == "existing":
+            src_kind = "local"
+        bucket = by_link.setdefault(url_key, {"files": [], "source": src_kind})
+        if fname not in bucket["files"]:
+            bucket["files"].append(fname)
+    for skipped in report_data.get("skipped", []):
+        if skipped.get("reason") != "alreadyPresent":
+            continue
+        url_key = cache.link_key(skipped["registryUrl"])
+        fname = skipped.get("filename") or (Path(skipped["path"]).name if skipped.get("path") else None)
+        if not fname:
+            continue
+        bucket = by_link.setdefault(url_key, {"files": [], "source": "local"})
+        if fname not in bucket["files"]:
+            bucket["files"].append(fname)
+    archive_map = {}
+    restore_entries = []
+    archives_root = archives_dir.resolve(strict=True)
+    to_hash_paths = {}
+    for item in acquirable:
+        url_key = cache.link_key(item["url"])
+        bucket = by_link.get(url_key)
+        if not bucket or not bucket["files"]:
+            raise ValueError("acquired archive missing for " + item["id"])
+        for name in bucket["files"]:
+            if name not in to_hash_paths:
+                fpath = archives_dir / name
+                if fpath.is_symlink() or not fpath.is_file() or fpath.resolve().parent != archives_root:
+                    raise ValueError("acquired archive path is missing or unsafe")
+                to_hash_paths[name] = (fpath, fpath.lstat().st_size)
+    ordered_names = list(to_hash_paths)
+    digests_by_name = dict(zip(ordered_names, _digest_files([to_hash_paths[n][0] for n in ordered_names])))
+    for item in acquirable:
+        url_key = cache.link_key(item["url"])
+        bucket = by_link[url_key]
+        names = bucket["files"]
+        file_records = [{"file": name, "sha256": digests_by_name[name], "size": to_hash_paths[name][1]}
+                        for name in names]
+        archive_map[url_key] = names[0] if len(names) == 1 else names
+        restore_entries.append({
+            "id": item["id"],
+            "url": item["url"],
+            "status": "restored",
+            "source": bucket["source"],
+            "files": file_records,
+        })
+    contract.write_json(temp / "archive-map.json", archive_map)
+    contract.write_json(temp / "restore.json", {
+        "command": "restore",
+        "ok": True,
+        "entries": restore_entries,
+        "skipped_steps": skipped_steps,
+        "unavailable_steps": [],
+    })
+
+
+def _install_from_acquired_bundle(args, scope, guide_file, temp, work):
+    bundle_path = Path(args.acquired_bundle)
+    if bundle_path.is_symlink() or not bundle_path.is_file():
+        raise ValueError("acquired bundle is missing or unsafe")
+    archives_dst = work / "archives"
+    if archives_dst.exists() or archives_dst.is_symlink():
+        if archives_dst.is_symlink() or not archives_dst.is_dir() or any(archives_dst.iterdir()):
+            raise ValueError("target archives directory is not empty before unsealing")
+        archives_dst.rmdir()
+    guide_sha = hashlib.sha256(guide_file.read_bytes()).hexdigest()
+    unsealed_root = Path(tempfile.mkdtemp(prefix="unsealed-", dir=work))
+    unsealed_dir = unsealed_root / "bundle"
+    try:
+        import seal
+        seal.unseal(bundle_path, unsealed_dir)
+        manifest_path = unsealed_dir / "acquire-manifest.json"
+        restore_path = unsealed_dir / "restore.json"
+        map_path = unsealed_dir / "archive-map.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise ValueError("acquired bundle manifest missing or unsafe")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        expected_profile = scope["profile"] if scope is not None else None
+        if (not isinstance(manifest, dict)
+                or manifest.get("schema_version") != 1
+                or manifest.get("game") != args.game
+                or manifest.get("install_profile") != expected_profile
+                or manifest.get("guide_sha256") != guide_sha
+                or manifest.get("restore_sha256") != cache.digest(restore_path)
+                or manifest.get("archive_map_sha256") != cache.digest(map_path)):
+            raise ValueError("acquired bundle identity does not match current install scope")
+        verified, restore_data, _ = _verify_acquired_archives(
+            unsealed_dir / "archives", restore_path, map_path, scope, guide_file)
+        total_bytes = sum(size for _, size in verified.values())
+        if (manifest.get("archive_count") != len(verified)
+                or manifest.get("archive_total_bytes") != total_bytes):
+            raise ValueError("acquired bundle archive counts or byte totals differ")
+        for step in restore_data["skipped_steps"]:
+            step["guide"] = str(guide_file)
+        shutil.move(str(unsealed_dir / "archives"), str(archives_dst))
+        shutil.copyfile(map_path, temp / "archive-map.json")
+        contract.write_json(temp / "restore.json", restore_data)
+    finally:
+        shutil.rmtree(unsealed_root, ignore_errors=True)
+    if getattr(args, "consume_acquired_bundle", False):
+        bundle_path.unlink()
+
+
+def acquire(args):
+    temp = Path(args.output)
+    temp.mkdir(parents=True, exist_ok=True)
+    work = Path(args.work_dir)
+    work.mkdir(parents=True, exist_ok=True)
+    bundle_out = Path(args.bundle_out)
+    guide_file = (Path(args.guides) / "content" / args.game / "full.md").resolve()
+    scope = install_scope(args, args.game) if hasattr(args, "install_profile") else None
+    if scope is not None:
+        contract.write_json(temp / "install-profile-source-scope.json", scope)
+    build_descriptor = None
+    mode = getattr(args, "mode", "cli")
+    try:
+        build_descriptor = production_build_capability(args.engine, mode, temp)
+        modsync_cmd = _resolve_modsync_command(args.engine, mode)
+        _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=4)
+        if (scope is None or scope["requires_k1_widescreen_inputs"]) and native_k1_scope(args.guides):
+            auxiliary = k1_widescreen_inputs.ensure(
+                work / "archives", work / "k1-aux", temp / "k1-native-inputs.json", remote=False)
+            if auxiliary.get("ok") is not True:
+                raise ValueError("Pinned K1 native inputs unavailable; inspect encrypted acquisition evidence")
+        verified, _, _ = _verify_acquired_archives(
+            work / "archives", temp / "restore.json", temp / "archive-map.json", scope, guide_file)
+        guide_sha = hashlib.sha256(guide_file.read_bytes()).hexdigest()
+        restore_sha = cache.digest(temp / "restore.json")
+        archive_map_sha = cache.digest(temp / "archive-map.json")
+        total_bytes = sum(size for _, size in verified.values())
+        bundle_dir = Path(tempfile.mkdtemp(prefix="bundle-", dir=work))
+        try:
+            shutil.move(str(work / "archives"), str(bundle_dir / "archives"))
+            shutil.copyfile(temp / "archive-map.json", bundle_dir / "archive-map.json")
+            shutil.copyfile(temp / "restore.json", bundle_dir / "restore.json")
+            contract.write_json(bundle_dir / "acquire-manifest.json", {
+                "schema_version": 1,
+                "game": args.game,
+                "install_profile": scope["profile"] if scope is not None else None,
+                "guide_sha256": guide_sha,
+                "restore_sha256": restore_sha,
+                "archive_map_sha256": archive_map_sha,
+                "archive_count": len(verified),
+                "archive_total_bytes": total_bytes,
+            })
+            import seal
+            seal.seal(bundle_dir, bundle_out)
+        finally:
+            shutil.rmtree(bundle_dir, ignore_errors=True)
+        shutil.rmtree(work / "k1-aux", ignore_errors=True)
+        contract.write_json(temp / "acquisition-receipt.json", {
+            "schema_version": 1,
+            "status": "acquired",
+            "game": args.game,
+            "install_profile": scope["profile"] if scope is not None else None,
+            "guide_sha256": guide_sha,
+            "bundle_sha256": cache.digest(bundle_out),
+            "bundle_bytes": bundle_out.stat().st_size,
+            "archive_count": len(verified),
+            "archive_total_bytes": total_bytes,
+            "restore_sha256": restore_sha,
+            "archive_map_sha256": archive_map_sha,
+        })
+    finally:
+        if build_descriptor is not None:
+            os.close(build_descriptor)
 
 
 def install(args):
@@ -497,34 +590,26 @@ def install(args):
     temp.mkdir(parents=True, exist_ok=True)
     work = Path(args.work_dir)
     work.mkdir(parents=True, exist_ok=True)
-    # CLI callers always supply an explicit default profile. Older Python
-    # callers without that field retain their unfiltered acquisition API.
+    guide_file = (Path(args.guides) / "content" / args.game / "full.md").resolve()
     scope = install_scope(args, args.game) if hasattr(args, "install_profile") else None
     if scope is not None:
         contract.write_json(temp / "install-profile-source-scope.json", scope)
-    fullrun_archive_manifest.recover(args.cache, args.guides, [args.game])
-    options = uncached_options([args.game])
-    restore_with_public_supplement([sys.executable, str(HERE / "cache.py"), "restore", *guides(args.guides, [args.game]),
-             "--cache-dir", args.cache, "--destination", str(work / "archives"),
-             "--download-mode", getattr(args, "download_mode", "cache-first"),
-             *(source_filter(scope) if scope is not None else []),
-             "--archive-map", str(temp / "archive-map.json"), "--report", str(temp / "restore.json"),
-             *options, *remote_options()], temp / "restore-private.log", args, args.game,
-             work / "archives", temp / "restore.json", temp / "archive-map.json", scope["archive_source_ids"] if scope is not None else None)
-    if getattr(args, "prune_restored_object_cache", False):
-        prune_restored_object_cache(args, work / "archives", temp / "restore.json", temp / "archive-map.json")
-    if (scope is None or scope["requires_k1_widescreen_inputs"]) and native_k1_scope(args.guides):
-        auxiliary = k1_widescreen_inputs.ensure(
-            work / "archives", Path(args.cache), temp / "k1-native-inputs.json",
-            download_mode=getattr(args, "download_mode", "cache-first"))
-        if auxiliary.get("ok") is not True:
-            raise ValueError("Pinned K1 native inputs unavailable; inspect encrypted acquisition evidence")
-    if args.game == "k1" and scope is not None:
-        import source_text_diagnostics
-        source_text_diagnostics.retain(work / "archives", temp / "source-text-diagnostics")
     build_descriptor = None
     try:
         build_descriptor = production_build_capability(args.engine, args.mode, temp)
+        if getattr(args, "acquired_bundle", None) is not None:
+            _install_from_acquired_bundle(args, scope, guide_file, temp, work)
+        else:
+            modsync_cmd = _resolve_modsync_command(args.engine, args.mode)
+            _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd)
+        if (scope is None or scope["requires_k1_widescreen_inputs"]) and native_k1_scope(args.guides):
+            auxiliary = k1_widescreen_inputs.ensure(
+                work / "archives", work / "k1-aux", temp / "k1-native-inputs.json", remote=False)
+            if auxiliary.get("ok") is not True:
+                raise ValueError("Pinned K1 native inputs unavailable; inspect encrypted acquisition evidence")
+        if args.game == "k1" and scope is not None:
+            import source_text_diagnostics
+            source_text_diagnostics.retain(work / "archives", temp / "source-text-diagnostics")
         build_arguments = [] if build_descriptor is None else ["--verified-build-fd", str(build_descriptor)]
         backend_arguments = []
         if getattr(args, "patcher_engine", None) is not None:
@@ -537,7 +622,7 @@ def install(args):
                 backend_arguments += ["--" + name.replace("_", "-"), str(getattr(args, name))]
         checked([sys.executable, str(HERE / "ports.py"), "--implementation", "rust", "--mode", args.mode, "--complete-guide", "--max-quarantine", "0",
                  *(["--install-profile", scope["profile"]] if scope is not None else []),
-                 "--source", args.engine, "--guide", str(Path(args.guides) / "content" / args.game / "full.md"),
+                 "--source", args.engine, "--guide", str(guide_file),
                  "--game-dir", args.game_dir, "--archives", str(work / "archives"),
                  "--archive-map", str(temp / "archive-map.json"), "--restore-report", str(temp / "restore.json"),
                  "--work-dir", str(work / "work"), "--report", str(temp / "report.json"), *build_arguments, *backend_arguments], temp / "install-private.log",
@@ -546,7 +631,7 @@ def install(args):
         if build_descriptor is not None:
             os.close(build_descriptor)
         retain_port_diagnostics(work / "work", temp / "native-diagnostics")
-    digest = hashlib.sha256((Path(args.guides) / "content" / args.game / "full.md").read_bytes()).hexdigest()
+    digest = hashlib.sha256(guide_file.read_bytes()).hexdigest()
     result = contract.require_complete(json.loads((temp / "report.json").read_text()), args.mode, digest,
                                        install_profile=scope["profile"] if scope is not None else None)
     contract.write_json(temp / "completion.json", result)
@@ -608,7 +693,7 @@ def retain_port_diagnostics(work, destination):
                     game_envelopes.append({"source": str(relative), "path": str(target.relative_to(destination)),
                                            "plaintext_bytes": total, "ciphertext_bytes": target.stat().st_size,
                                            "ciphertext_sha256": cache.digest(target),
-                                           "access": "CACHE_ENCRYPTION_KEY"})
+                                           "access": "ARTIFACT_SEAL_KEY"})
                 folders[:] = sorted(name for name in folders if name.startswith("packaged-ui-"))
             else:
                 folders[:] = sorted(name for name in folders
@@ -671,34 +756,30 @@ def retain_port_diagnostics(work, destination):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("refresh", "seed", "install", "identity"):
+    for name in ("acquire", "install", "identity"):
         child = sub.add_parser(name)
         child.add_argument("--guides", required=True)
         child.add_argument("--output", required=True)
-        if name in ("refresh", "seed"):
-            child.add_argument("--games", default='["k1","k2"]')
-        if name == "refresh":
-            child.add_argument("--cache", required=True)
-        if name in ("refresh", "install"):
-            child.add_argument("--install-profile", choices=("minimal", "full", "exhaustive"),
-                               default="minimal", help="original guide coverage to acquire and install")
-            child.add_argument("--download-mode", choices=("cache-first", "refresh"),
-                               default="cache-first", help="reuse verified cache, or check every selected upstream input")
-        if name == "seed":
-            child.add_argument("--dry-run", action="store_true")
-        if name in ("identity", "install"):
-            child.add_argument("--engine", required=True)
+        child.add_argument("--engine", required=True)
         if name == "identity":
             child.add_argument("--engine-sha", required=True)
             child.add_argument("--guide-sha", required=True)
+        if name == "acquire":
+            child.add_argument("--install-profile", choices=("minimal", "full", "exhaustive"),
+                               default="minimal", help="original guide coverage to acquire")
+            child.add_argument("--work-dir", required=True)
+            child.add_argument("--bundle-out", required=True, type=Path)
+            child.add_argument("--game", choices=("k1", "k2"), required=True)
+            child.add_argument("--mode", choices=("cli", "gui"), default="cli")
         if name == "install":
+            child.add_argument("--install-profile", choices=("minimal", "full", "exhaustive"),
+                               default="minimal", help="original guide coverage to acquire and install")
             child.add_argument("--patcher-engine", choices=("ody-patcher", "holo-patcher", "mod-packaged"))
             child.add_argument("--patcher", type=Path)
-            for name in ("execute-request-dir", "execute-xvfb", "execute-wine", "execute-wineserver", "execute-wine-prefix"):
-                child.add_argument("--" + name, type=Path)
-            child.add_argument("--prune-restored-object-cache", action="store_true",
-                               help="hosted CI only: release hash objects after verified independent archive restore")
-            child.add_argument("--cache", required=True)
+            for flag in ("execute-request-dir", "execute-xvfb", "execute-wine", "execute-wineserver", "execute-wine-prefix"):
+                child.add_argument("--" + flag, type=Path)
+            child.add_argument("--acquired-bundle", type=Path)
+            child.add_argument("--consume-acquired-bundle", action="store_true")
             child.add_argument("--work-dir", required=True)
             child.add_argument("--game-dir", required=True)
             child.add_argument("--game", choices=("k1", "k2"), required=True)
@@ -708,24 +789,12 @@ def main(argv=None):
     try:
         if args.command == "identity":
             identity(args.engine, args.guides, args.engine_sha, args.guide_sha, args.output)
-        elif args.command == "install":
-            install(args)
+        elif args.command == "acquire":
+            acquire(args)
         else:
-            requested_games = json.loads(args.games)
-            if not isinstance(requested_games, list) or not requested_games:
-                raise ValueError("games must be a nonempty list")
-            if args.command == "refresh":
-                refresh(args, requested_games)
-            else:
-                command = [sys.executable, str(HERE / "seed_archives.py"), *guides(args.guides, requested_games)]
-                for seed_identity in selected_seed_ids(args.guides, requested_games):
-                    command += ["--only", seed_identity]
-                if args.dry_run:
-                    command.append("--dry-run")
-                checked(command, Path(args.output) / "seed-private.log")
+            install(args)
         return 0
-    except (OSError, ValueError, subprocess.SubprocessError, artstore_client.ArtifactError,
-            tarfile.TarError, zipfile.BadZipFile):
+    except (OSError, ValueError, subprocess.SubprocessError):
         print("::error::full-run stage failed; inspect retained stage evidence.", file=sys.stderr)
         return 1
     finally:

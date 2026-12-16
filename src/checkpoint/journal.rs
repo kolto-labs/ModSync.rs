@@ -358,7 +358,7 @@ impl Store {
                 .context("Session has no remaining component")?
                 .clone()
         };
-        self.verify(&expected.session_id, Some(&expected.checkpoint_id), flag)?;
+        self.verify_cached(&expected.session_id, Some(&expected.checkpoint_id), flag)?;
         ensure!(
             self.scan(&self.roots.mods, flag)? == parent.mods
                 && self.scan(&self.roots.game, flag)? == parent.game
@@ -517,10 +517,8 @@ impl Store {
             "Published component checkpoint differs"
         );
         for (sha256, size) in super::auxiliary::objects(&persisted) {
-            ensure!(
-                hash_file(&self.object_path(&sha256)?, flag)? == (sha256, size),
-                "Component object closure changed before HEAD publication"
-            );
+            self.verify_object_cached(&sha256, size, flag)
+                .context("Component object closure changed before HEAD publication")?;
         }
         self.current_operation(operation)?;
         ensure!(

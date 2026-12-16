@@ -40,9 +40,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 #[serde(rename_all = "camelCase")]
 pub enum PeerMode {
     Off,
-    /// Default (lead ruling R1). Effectively `Off` while the tunnel is down.
-    #[default]
     Race,
+    /// Default: try P2P first, fall back to direct file host.
+    #[default]
     Fallback,
 }
 
@@ -173,6 +173,9 @@ fn existing_valid(
     {
         return false;
     }
+    if expected.is_some() && !archive::is_archive_filename(path) {
+        return true;
+    }
     archive::verify(path, path, options, cancelled).is_ok()
 }
 
@@ -195,28 +198,19 @@ fn sources_for(
         Provider::Direct => origin(OriginRequirement::None),
         Provider::Nexus if key_present => origin(OriginRequirement::NexusPremium),
         Provider::Nexus => manual(ManualReason::FreeUserWait),
-        // The anonymous page/session flow runs in `origin_once`; a gate it finds is terminal.
         Provider::DeadlyStream => origin(OriginRequirement::None),
-        // Anonymous public single-file decryption runs in `origin_once`. A quota or access
-        // gate it finds is terminal (no Peer, no Manual after it); any other failure
-        // (folder, password, bad key, permanent origin error) falls to Peer, then to a
-        // final Manual so the link stays reachable by hand.
         Provider::Mega => origin(OriginRequirement::None),
-        // Not automated (Task 1c / open question 1).
         Provider::GameFront => manual(ManualReason::Unsupported),
     };
-    match primary {
-        Source::Origin { .. } if provider == Provider::Mega => std::iter::once(primary)
-            .chain(peer)
-            .chain(std::iter::once(manual(ManualReason::Unsupported)))
-            .collect(),
-        Source::Origin { .. } => std::iter::once(primary).chain(peer).collect(),
-        Source::Manual {
-            reason: ManualReason::Unsupported,
-            ..
-        } => peer.into_iter().chain(std::iter::once(primary)).collect(),
-        // Gated: no Peer fallback (lead ruling R2).
-        _ => vec![primary],
+    match (primary, peer) {
+        (origin_src @ Source::Origin { .. }, Some(peer)) if provider == Provider::Mega => {
+            vec![peer, origin_src, manual(ManualReason::Unsupported)]
+        }
+        (origin_src @ Source::Origin { .. }, None) if provider == Provider::Mega => {
+            vec![origin_src, manual(ManualReason::Unsupported)]
+        }
+        (p, Some(peer)) => vec![peer, p],
+        (p, None) => vec![p],
     }
 }
 
@@ -496,7 +490,7 @@ fn plan_url(
         }
     }
     let expected = metadata_str(metadata, "ContentHashSHA256").map(str::to_owned);
-    let peer = match (
+    let authored_peer = match (
         options.peer_mode,
         peer_metadata(url, metadata, keys.len(), &mut plan.warnings),
     ) {
@@ -507,20 +501,87 @@ fn plan_url(
         }),
         _ => None,
     };
-    let sources = sources_for(url, provider, peer, options.nexus_key_present);
-    let filenames: Vec<Option<String>> = if keys.is_empty() {
-        vec![None]
+    let mut planned_items: Vec<(Option<String>, Option<Source>)> = Vec::new();
+    if keys.is_empty() {
+        if authored_peer.is_none() && options.peer_mode != PeerMode::Off {
+            let catalog_entries = crate::resource_index::lookup_url(url);
+            if !catalog_entries.is_empty() && (catalog_entries.len() == 1 || expected.is_none()) {
+                let mut catalog_names: Vec<String> = Vec::new();
+                for entry in &catalog_entries {
+                    if download::one_component(&entry.name).is_ok()
+                        && resolution_allows(options.resolution, &entry.name)
+                    {
+                        catalog_names.push(entry.name.clone());
+                    }
+                }
+                if !catalog_names.is_empty() {
+                    let selected = filename_selection.select(component, url, &catalog_names)?;
+                    for name in selected {
+                        if let Some(entry) = catalog_entries
+                            .iter()
+                            .find(|e| e.name.eq_ignore_ascii_case(&name))
+                        {
+                            planned_items.push((
+                                Some(name),
+                                Some(Source::Peer {
+                                    magnet: entry.magnet.clone(),
+                                    sha256: entry.sha256.clone(),
+                                    peers: options.user_peers.clone(),
+                                }),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if planned_items.is_empty() {
+            planned_items.push((None, authored_peer));
+        }
     } else {
-        filename_selection
-            .select(component, url, &names)?
-            .into_iter()
-            .map(Some)
-            .collect()
-    };
-    for filename in filenames {
+        for name in filename_selection.select(component, url, &names)? {
+            let peer = authored_peer.clone().or_else(|| {
+                (options.peer_mode != PeerMode::Off)
+                    .then(|| {
+                        crate::resource_index::lookup_target(url, Some(&name), expected.as_deref())
+                    })
+                    .flatten()
+                    .map(|entry| Source::Peer {
+                        magnet: entry.magnet.clone(),
+                        sha256: entry.sha256.clone(),
+                        peers: options.user_peers.clone(),
+                    })
+            });
+            planned_items.push((Some(name), peer));
+        }
+    }
+    for (filename, peer) in planned_items {
+        let target_expected = expected
+            .clone()
+            .or_else(|| {
+                filename
+                    .as_deref()
+                    .filter(|name| name.eq_ignore_ascii_case(crate::vendor_installer::FILENAME))
+                    .map(|_| crate::vendor_installer::SHA256.to_owned())
+            })
+            .or_else(|| {
+                let name = filename.as_deref()?;
+                if archive::is_archive_filename(Path::new(name)) {
+                    return None;
+                }
+                match peer.as_ref() {
+                    Some(Source::Peer { sha256, .. }) => Some(sha256.clone()),
+                    _ => None,
+                }
+            });
+        let sources = sources_for(url, provider, peer, options.nexus_key_present);
         if let Some(name) = &filename
             && let Some(path) = find_existing(&options.source_dir, name)
-            && existing_valid(&path, expected.as_deref(), &options.archive, cancelled)
+            && existing_valid(
+                &path,
+                target_expected.as_deref(),
+                &options.archive,
+                cancelled,
+            )
         {
             plan.skipped.push(skip(
                 Some(name),
@@ -534,8 +595,8 @@ fn plan_url(
             component_guid: component.guid.clone(),
             registry_url: url.to_owned(),
             filename,
-            expected_sha256: expected.clone(),
-            sources: sources.clone(),
+            expected_sha256: target_expected,
+            sources,
             shared_destination: None,
         });
     }
@@ -738,14 +799,13 @@ fn expand_nexus_page(
             )
         })?;
     let files = client.get_mod_files_with_cancel(&game_domain, &mod_id.to_string(), cancelled)?;
-    let eligible: Vec<_> = files
-        .iter()
-        .filter(|file| {
-            NEXUS_PAGE_CATEGORIES
-                .iter()
-                .any(|category| file.category_name.eq_ignore_ascii_case(category))
-        })
-        .collect();
+    let eligible = select_eligible_nexus_files(
+        &files,
+        page,
+        component,
+        &target.registry_url,
+        guide.guide_date_epoch(),
+    );
     ensure!(
         !eligible.is_empty(),
         "Nexus mod {mod_id} lists no MAIN, UPDATE or MISCELLANEOUS file"
@@ -1204,15 +1264,25 @@ pub struct RunReport {
     pub cancelled: bool,
 }
 
+#[derive(Clone, Debug, Default)]
+struct OriginResolvedMeta {
+    extra_url: Option<String>,
+    version: Option<String>,
+    file_id: Option<String>,
+    uploaded_at: Option<String>,
+}
+
 struct RunContext<'a> {
     loopback_ca: Option<&'a download::LoopbackCa>,
     plan: &'a AcquisitionPlan,
     settings: &'a RunSettings,
+    guide: Option<&'a Guide>,
     cancelled: &'a AtomicBool,
     events: mpsc::Sender<AcquisitionEvent>,
     nexus: Option<Mutex<NexusClient>>,
     /// One run-wide decision: Ok(true) premium, Ok(false) valid free, Err(text) failed.
     premium: Option<std::result::Result<bool, String>>,
+    origin_meta: Mutex<BTreeMap<usize, OriginResolvedMeta>>,
 }
 
 fn validate_premium_with_retries(
@@ -1441,12 +1511,21 @@ fn run_guarded(
             "Existing-file archive is no longer selected by its consumer; replan acquisition"
         );
         let before = std::fs::symlink_metadata(&path)?;
-        rereads.push((
-            at,
-            path,
-            metadata_str(metadata, "ContentHashSHA256"),
-            before,
-        ));
+        let expected_sha = metadata_str(metadata, "ContentHashSHA256")
+            .map(str::to_owned)
+            .or_else(|| {
+                filename
+                    .eq_ignore_ascii_case(crate::vendor_installer::FILENAME)
+                    .then(|| crate::vendor_installer::SHA256.to_owned())
+            })
+            .or_else(|| {
+                if archive::is_archive_filename(Path::new(filename)) {
+                    return None;
+                }
+                crate::resource_index::lookup_target(&skip.registry_url, Some(filename), None)
+                    .map(|entry| entry.sha256)
+            });
+        rereads.push((at, path, expected_sha, before));
     }
     // Each reread hashes and test-reads a whole archive; a full build has hundreds, so
     // they share the run's workers instead of delaying the first transfer one by one.
@@ -1455,7 +1534,7 @@ fn run_guarded(
         rereads,
         settings.workers.min(reread.max(1)),
         |_, (at, path, expected, before)| {
-            let valid = existing_valid(&path, expected, &settings.archive, cancelled);
+            let valid = existing_valid(&path, expected.as_deref(), &settings.archive, cancelled);
             (at, path, before, valid)
         },
     )?;
@@ -1526,10 +1605,12 @@ fn run_guarded(
         loopback_ca,
         plan,
         settings,
+        guide,
         cancelled,
         events,
         nexus,
         premium,
+        origin_meta: Mutex::new(BTreeMap::new()),
     };
     let outcomes = thread::scope(|scope| {
         let context = &context;
@@ -1863,15 +1944,22 @@ fn acquire_sources(
         let source = &target.sources[position];
         let rest = &target.sources[position + 1..];
         let peer_next = matches!(rest.first(), Some(Source::Peer { .. }));
-        let race = matches!(source, Source::Origin { .. })
-            && peer_next
+        let origin_next = matches!(rest.first(), Some(Source::Origin { .. }));
+        let race_origin = if matches!(source, Source::Origin { .. }) && peer_next {
+            Some(source)
+        } else if matches!(source, Source::Peer { .. }) && origin_next {
+            rest.first()
+        } else {
+            None
+        };
+        let race = race_origin.is_some()
             && context.plan.peer_mode == PeerMode::Race
             && context.settings.peer.is_some();
         let step = if context.cancelled.load(Ordering::Relaxed) {
             Step::Cancelled(source.kind())
-        } else if race {
+        } else if let Some(origin_source) = race_origin.filter(|_| race) {
             position += 1;
-            let (step, race_notes) = race_origin_peer(context, index, target, source);
+            let (step, race_notes) = race_origin_peer(context, index, target, origin_source);
             notes.extend(race_notes);
             step
         } else {
@@ -1897,6 +1985,49 @@ fn acquire_sources(
         let more = position < target.sources.len();
         match step {
             Step::Done(acquired, kind) => {
+                let resolved_meta = context.origin_meta.lock().unwrap().remove(&index);
+                if matches!(kind, SourceKind::Origin(_))
+                    && !context.cancelled.load(Ordering::Relaxed)
+                {
+                    let mut source_urls = target_source_urls(target);
+                    if let Some(extra) = resolved_meta.as_ref().and_then(|m| m.extra_url.as_ref())
+                        && !source_urls.iter().any(|u| u == extra)
+                    {
+                        source_urls.push(extra.clone());
+                    }
+                    let entry_result =
+                        match crate::resource_index::lookup_by_sha256(&acquired.sha256) {
+                            Some(mut existing) if existing.encrypted => {
+                                existing.urls.extend(source_urls);
+                                Ok(existing)
+                            }
+                            _ => crate::p2p::derive_encrypted_torrent_cancelled(
+                                &acquired.path,
+                                &source_urls,
+                                &context.settings.archive,
+                                context.cancelled,
+                            ),
+                        };
+                    if let Ok(mut entry) = entry_result {
+                        if let Some(meta) = &resolved_meta {
+                            if entry.version.is_none() {
+                                entry.version.clone_from(&meta.version);
+                            }
+                            if entry.file_id.is_none() {
+                                entry.file_id.clone_from(&meta.file_id);
+                            }
+                            if entry.uploaded_at.is_none() {
+                                entry.uploaded_at.clone_from(&meta.uploaded_at);
+                            }
+                        }
+                        let _ = crate::resource_index::register_entry(entry, None);
+                    }
+                }
+                if !matches!(kind, SourceKind::Peer)
+                    && let Some(peer) = &context.settings.peer
+                {
+                    peer.enroll_concurrent_seed(target, &acquired.path, &acquired.sha256);
+                }
                 emit(
                     context,
                     index,
@@ -2057,12 +2188,16 @@ fn adopt_present(
         }
         _ => {}
     }
-    archive::verify(path, path, &context.settings.archive, context.cancelled).map_err(|error| {
-        format!(
-            "The present file {} failed verification: {error:#}",
-            path.display()
-        )
-    })?;
+    if archive::is_archive_filename(path) || target.expected_sha256.is_none() {
+        archive::verify(path, path, &context.settings.archive, context.cancelled).map_err(
+            |error| {
+                format!(
+                    "The present file {} failed verification: {error:#}",
+                    path.display()
+                )
+            },
+        )?;
+    }
     Ok(Acquired {
         path: path.clone(),
         sha256: actual,
@@ -2788,7 +2923,13 @@ fn origin_once(
             .as_ref()
             .context("Nexus client missing for a Nexus origin")?;
         // API failures take the same typed retry policy as transfers.
-        let link = nexus_link(url, target, nexus, cancelled).map_err(download::request_failure)?;
+        let (link, nexus_meta) = nexus_link(url, target, context.guide, nexus, cancelled)
+            .map_err(download::request_failure)?;
+        context
+            .origin_meta
+            .lock()
+            .unwrap()
+            .insert(index, nexus_meta);
         let resolved = nexus_client_lock(nexus, cancelled)?
             .nxm_download_link_with_cancel(&link, cancelled)
             .map_err(|error| {
@@ -2810,6 +2951,23 @@ fn origin_once(
         // The page, selection and link are read (and any gate found) before the first
         // `Transferring` event, so Peer is granted only once every provider gate is clear.
         let file = deadlystream_file(context, target, url, cancelled)?;
+        let extra_url = file.download_id.as_ref().and_then(|dl_id| {
+            let mut logical = deadlystream::page_url(url).ok()?;
+            logical
+                .query_pairs_mut()
+                .append_pair("do", "download")
+                .append_pair("r", dl_id);
+            Some(logical.to_string())
+        });
+        context.origin_meta.lock().unwrap().insert(
+            index,
+            OriginResolvedMeta {
+                extra_url,
+                version: file.version.clone(),
+                file_id: file.download_id.clone(),
+                uploaded_at: file.updated.clone(),
+            },
+        );
         (
             file.url,
             Some(file.name),
@@ -2960,8 +3118,21 @@ fn deadlystream_files(
     )
 }
 
+fn normalize_ds_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            if matches!(c, '\'' | ',' | ';' | ':' | '!' | '?') {
+                '_'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
 /// The archive of a DeadlyStream page that `target` wants: the one named by its filename
-/// (ASCII case-insensitive), or, unnamed, the page's only one. Never a guess between several.
+/// (ASCII case-insensitive, falling back to unique punctuation-normalized match), or,
+/// unnamed, the page's only one. Never a guess between several.
 fn deadlystream_file(
     context: &RunContext<'_>,
     target: &ArchiveTarget,
@@ -2973,7 +3144,17 @@ fn deadlystream_file(
         Some(name) => {
             let position = files
                 .iter()
-                .position(|file| file.name.eq_ignore_ascii_case(name));
+                .position(|file| file.name.eq_ignore_ascii_case(name))
+                .or_else(|| {
+                    let wanted = normalize_ds_filename(name);
+                    let mut matches = files
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, file)| normalize_ds_filename(&file.name) == wanted)
+                        .map(|(i, _)| i);
+                    let first = matches.next()?;
+                    matches.next().is_none().then_some(first)
+                });
             match position {
                 Some(position) => Ok(files.swap_remove(position)),
                 None => bail!(
@@ -3020,18 +3201,154 @@ fn nexus_client_lock<'a>(
     }
 }
 
+fn nexus_disambiguation_pins(
+    url: &str,
+    component: Option<&Component>,
+    registry_url: &str,
+) -> (Option<i64>, Option<String>) {
+    let url_version = reqwest::Url::parse(url.trim()).ok().and_then(|parsed| {
+        parsed
+            .query_pairs()
+            .find(|(k, v)| k.eq_ignore_ascii_case("version") && !v.trim().is_empty())
+            .map(|(_, v)| v.trim().to_owned())
+    });
+    let reg_meta = component.and_then(|c| c.resource_registry.get(registry_url));
+    let handler_meta = reg_meta.and_then(|m| m.get("HandlerMetadata"));
+    let pinned_file_id = handler_meta
+        .and_then(|hm| hm.get("fileId"))
+        .and_then(|v| {
+            v.as_i64()
+                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+        })
+        .filter(|id| *id > 0);
+    let pinned_version = url_version
+        .or_else(|| {
+            reg_meta
+                .and_then(|m| metadata_str(m, "ModVersion"))
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            handler_meta
+                .and_then(|hm| metadata_str(hm, "version"))
+                .map(str::to_owned)
+        });
+    (pinned_file_id, pinned_version)
+}
+
+fn dedup_nexus_by_latest_timestamp<'a>(
+    candidates: Vec<&'a crate::updates::NexusModFile>,
+) -> Vec<&'a crate::updates::NexusModFile> {
+    let mut out: Vec<&'a crate::updates::NexusModFile> = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|f| f.file_name.eq_ignore_ascii_case(&candidate.file_name))
+        {
+            let cur_key = (existing.uploaded_timestamp.unwrap_or(0), existing.file_id);
+            let new_key = (candidate.uploaded_timestamp.unwrap_or(0), candidate.file_id);
+            if new_key > cur_key {
+                *existing = candidate;
+            }
+        } else {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+fn select_eligible_nexus_files<'a>(
+    files: &'a [crate::updates::NexusModFile],
+    page: &str,
+    component: &Component,
+    registry_url: &str,
+    guide_cutoff_epoch: Option<i64>,
+) -> Vec<&'a crate::updates::NexusModFile> {
+    let live: Vec<&'a crate::updates::NexusModFile> = files
+        .iter()
+        .filter(|file| {
+            NEXUS_PAGE_CATEGORIES
+                .iter()
+                .any(|category| file.category_name.eq_ignore_ascii_case(category))
+        })
+        .collect();
+    let (pinned_file_id, pinned_version) =
+        nexus_disambiguation_pins(page, Some(component), registry_url);
+
+    if let Some(fid) = pinned_file_id {
+        let exact: Vec<_> = files.iter().filter(|f| f.file_id == fid).collect();
+        return exact;
+    }
+    if let Some(ver) = pinned_version.as_deref() {
+        let live_ver: Vec<_> = live
+            .iter()
+            .copied()
+            .filter(|f| f.version.trim().eq_ignore_ascii_case(ver))
+            .collect();
+        if !live_ver.is_empty() {
+            return dedup_nexus_by_latest_timestamp(live_ver);
+        }
+        let all_ver: Vec<_> = files
+            .iter()
+            .filter(|f| f.version.trim().eq_ignore_ascii_case(ver))
+            .collect();
+        return dedup_nexus_by_latest_timestamp(all_ver);
+    }
+    if let Some(cutoff) = guide_cutoff_epoch {
+        let live_before: Vec<_> = live
+            .iter()
+            .copied()
+            .filter(|f| {
+                f.uploaded_timestamp
+                    .is_some_and(|ts| ts > 0 && ts <= cutoff)
+            })
+            .collect();
+        if !live_before.is_empty() {
+            return dedup_nexus_by_latest_timestamp(live_before);
+        }
+        let all_before: Vec<_> = files
+            .iter()
+            .filter(|f| {
+                f.uploaded_timestamp
+                    .is_some_and(|ts| ts > 0 && ts <= cutoff)
+            })
+            .collect();
+        return dedup_nexus_by_latest_timestamp(all_before);
+    }
+    live
+}
+
 /// An nxm URL carries its own file id. A nexusmods.com page URL names the file through a
 /// `file_id` query parameter or an authored `Files` name; anything else is not guessed.
 fn nexus_link(
     url: &str,
     target: &ArchiveTarget,
+    guide: Option<&Guide>,
     nexus: &Mutex<NexusClient>,
     cancelled: &AtomicBool,
-) -> Result<protocol::Link> {
+) -> Result<(protocol::Link, OriginResolvedMeta)> {
     if url.trim_start().to_ascii_lowercase().starts_with("nxm://") {
-        return protocol::parse(url);
+        let link = protocol::parse(url)?;
+        let meta = match &link {
+            protocol::Link::Nxm {
+                game_domain,
+                mod_id,
+                file_id,
+                ..
+            } => OriginResolvedMeta {
+                extra_url: Some(format!(
+                    "https://www.nexusmods.com/{game_domain}/mods/{mod_id}?tab=files&file_id={file_id}"
+                )),
+                version: None,
+                file_id: Some(file_id.to_string()),
+                uploaded_at: None,
+            },
+            _ => OriginResolvedMeta::default(),
+        };
+        return Ok((link, meta));
     }
     let (game_domain, mod_id, query_file) = nexus_page(url)?;
+    let mut resolved_version = None;
+    let mut resolved_uploaded = None;
     let file_id = match (query_file, &target.filename) {
         (Some(id), _) => id,
         (None, Some(name)) => {
@@ -3045,7 +3362,7 @@ fn nexus_link(
                 .filter(|file| file.file_name.eq_ignore_ascii_case(name))
                 .collect();
             // An old or optional copy of a name yields to the live one; two live copies
-            // are ambiguous and never resolved by list order.
+            // are ambiguous and resolved only via explicit version/file_id pin or guideDate.
             let eligible: Vec<_> = matching
                 .iter()
                 .copied()
@@ -3055,13 +3372,81 @@ fn nexus_link(
                         .any(|category| file.category_name.eq_ignore_ascii_case(category))
                 })
                 .collect();
-            let file = match (matching.as_slice(), eligible.as_slice()) {
-                ([], _) => bail!("Nexus mod {mod_id} lists no file named {name}"),
-                ([only], _) | (_, [only]) => *only,
+            let component = guide.and_then(|g| {
+                g.components
+                    .iter()
+                    .find(|c| c.guid == target.component_guid)
+            });
+            let (pinned_file_id, pinned_version) =
+                nexus_disambiguation_pins(url, component, &target.registry_url);
+            let cutoff_epoch = guide.and_then(Guide::guide_date_epoch);
+
+            let disambiguated = (|| -> Option<&crate::updates::NexusModFile> {
+                if let Some(fid) = pinned_file_id {
+                    return matching.iter().copied().find(|f| f.file_id == fid);
+                }
+                if let Some(ver) = pinned_version.as_deref() {
+                    let ver_matches: Vec<_> = matching
+                        .iter()
+                        .copied()
+                        .filter(|f| f.version.trim().eq_ignore_ascii_case(ver))
+                        .collect();
+                    if ver_matches.len() == 1 {
+                        return Some(ver_matches[0]);
+                    }
+                    if ver_matches.len() > 1 {
+                        return ver_matches
+                            .into_iter()
+                            .max_by_key(|f| (f.uploaded_timestamp.unwrap_or(0), f.file_id));
+                    }
+                    return None;
+                }
+                if let Some(cutoff) = cutoff_epoch {
+                    let pool = if !eligible.is_empty() {
+                        &eligible
+                    } else {
+                        &matching
+                    };
+                    if let Some(best) = pool
+                        .iter()
+                        .copied()
+                        .filter(|f| {
+                            f.uploaded_timestamp
+                                .is_some_and(|ts| ts > 0 && ts <= cutoff)
+                        })
+                        .max_by_key(|f| (f.uploaded_timestamp.unwrap_or(0), f.file_id))
+                    {
+                        return Some(best);
+                    }
+                }
+                None
+            })();
+
+            let file = match (matching.as_slice(), eligible.as_slice(), disambiguated) {
+                ([], _, _) => bail!("Nexus mod {mod_id} lists no file named {name}"),
+                (_, _, Some(chosen)) => chosen,
+                (_, _, None)
+                    if pinned_file_id.is_some()
+                        || pinned_version.is_some()
+                        || cutoff_epoch.is_some() =>
+                {
+                    bail!(
+                        "Nexus mod {mod_id} has no file named {name} matching the requested pin or guide date"
+                    )
+                }
+                ([only], _, None) | (_, [only], None) => *only,
                 _ => bail!(
                     "Nexus mod {mod_id} lists more than one file named {name}; add a file_id to the URL"
                 ),
             };
+            if !file.version.trim().is_empty() {
+                resolved_version = Some(file.version.trim().to_owned());
+            }
+            resolved_uploaded = file.uploaded_time.clone().or_else(|| {
+                file.uploaded_timestamp
+                    .filter(|ts| *ts > 0)
+                    .map(|ts| ts.to_string())
+            });
             u64::try_from(file.file_id)?
         }
         (None, None) => {
@@ -3071,14 +3456,25 @@ fn nexus_link(
             )
         }
     };
-    Ok(protocol::Link::Nxm {
-        game_domain,
-        mod_id,
-        file_id,
-        key: None,
-        expires: 0,
-        user_id: 0,
-    })
+    let meta = OriginResolvedMeta {
+        extra_url: Some(format!(
+            "https://www.nexusmods.com/{game_domain}/mods/{mod_id}?tab=files&file_id={file_id}"
+        )),
+        version: resolved_version,
+        file_id: Some(file_id.to_string()),
+        uploaded_at: resolved_uploaded,
+    };
+    Ok((
+        protocol::Link::Nxm {
+            game_domain,
+            mod_id,
+            file_id,
+            key: None,
+            expires: 0,
+            user_id: 0,
+        },
+        meta,
+    ))
 }
 
 fn nxm_url(link: &protocol::Link) -> Result<String> {
@@ -3514,6 +3910,7 @@ pub fn collect_fomod_consumers(
                 consumers,
             }),
             Ok(None) => {}
+            Err(_) if !archive::is_archive_filename(&path) => {}
             Err(error) => result.inspection_errors.push(FomodInspectionError {
                 component_guid: consumers[0].component_guid.clone(),
                 archive: path,
@@ -3773,4 +4170,381 @@ fn metadata_key(map: &serde_json::Map<String, Value>, key: &str) -> String {
         .find(|existing| existing.eq_ignore_ascii_case(key))
         .cloned()
         .unwrap_or_else(|| key.into())
+}
+
+pub(crate) fn target_source_urls(target: &ArchiveTarget) -> Vec<String> {
+    let mut urls = vec![target.registry_url.clone()];
+    for source in &target.sources {
+        if let Source::Origin { url, .. } = source {
+            if url.trim_start().len() >= 6 && url.trim_start()[..6].eq_ignore_ascii_case("nxm://") {
+                let canon = crate::resource_index::canonical_url(url);
+                if !canon.is_empty() {
+                    urls.push(canon);
+                }
+            } else {
+                urls.push(url.clone());
+            }
+        }
+    }
+    crate::resource_index::normalize_source_urls(&urls)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkIdentityRequest {
+    pub url: String,
+    pub filename: Option<String>,
+    pub expected_sha256: Option<String>,
+    pub work_dir: Option<PathBuf>,
+    pub settings_dir: Option<PathBuf>,
+    pub archive: archive::Options,
+    pub nexus_api_key: Option<String>,
+    pub nexus_api_base: Option<String>,
+    pub deadlystream_base: Option<String>,
+    pub mega_api_base: Option<String>,
+}
+
+pub struct DerivedLinkBatch {
+    pub items: Vec<(crate::resource_index::CatalogEntry, PathBuf)>,
+    _temp_dir: Option<tempfile::TempDir>,
+}
+
+pub fn derive_from_download_link(
+    request: &LinkIdentityRequest,
+    loopback_ca: Option<&download::LoopbackCa>,
+    cancelled: &AtomicBool,
+) -> Result<Vec<crate::resource_index::CatalogEntry>> {
+    let batch = derive_from_download_link_with_paths(request, loopback_ca, cancelled)?;
+    Ok(batch.items.into_iter().map(|(entry, _)| entry).collect())
+}
+
+pub fn derive_from_download_link_with_paths(
+    request: &LinkIdentityRequest,
+    loopback_ca: Option<&download::LoopbackCa>,
+    cancelled: &AtomicBool,
+) -> Result<DerivedLinkBatch> {
+    ensure!(!cancelled.load(Ordering::Relaxed), "Acquisition cancelled");
+    let raw_url = request.url.trim();
+    ensure!(!raw_url.is_empty(), "Download URL cannot be empty");
+    if request.deadlystream_base.is_some() {
+        ensure!(
+            loopback_ca.is_some(),
+            "--deadlystream-base requires --extra-ca-file"
+        );
+    }
+    if request.mega_api_base.is_some() {
+        ensure!(
+            loopback_ca.is_some(),
+            "--mega-api-base requires --extra-ca-file"
+        );
+    }
+    if let Some(dir) = request.settings_dir.as_deref() {
+        crate::resource_index::load_dynamic_dir(dir)?;
+    }
+    if let Some(name) = request.filename.as_deref() {
+        download::one_component(name)?;
+    }
+    let expected_sha256 = request
+        .expected_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|sha| -> Result<String> {
+            ensure!(
+                sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                "Expected SHA-256 must be 64 hex digits"
+            );
+            Ok(sha.to_ascii_lowercase())
+        })
+        .transpose()?;
+
+    let is_nxm = raw_url.len() >= 6 && raw_url[..6].eq_ignore_ascii_case("nxm://");
+    let needs_nexus = if is_nxm {
+        true
+    } else {
+        matches!(download_hosts::provider(raw_url)?, Provider::Nexus)
+    };
+    let nexus_api_key = if request.nexus_api_base.is_some() {
+        Some(
+            request
+                .nexus_api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+                .context("--nexus-api-base requires an explicit --nexus-mods-api-key")?
+                .to_owned(),
+        )
+    } else if let Some(explicit) = request
+        .nexus_api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+    {
+        Some(explicit.to_owned())
+    } else if needs_nexus && request.deadlystream_base.is_none() && request.mega_api_base.is_none()
+    {
+        crate::profiles::Store::from_settings_directory(request.settings_dir.as_deref())?
+            .nexus_api_key()?
+    } else {
+        None
+    };
+
+    let (temp_dir, source_dir) = match &request.work_dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            (None, dir.clone())
+        }
+        None => {
+            let dir = tempfile::Builder::new()
+                .prefix(".modsync-derive-")
+                .tempdir()?;
+            let path = dir.path().to_path_buf();
+            (Some(dir), path)
+        }
+    };
+
+    let component_guid = uuid::Uuid::new_v4().to_string();
+    let mut meta = serde_json::Map::new();
+    if let Some(name) = request.filename.as_deref() {
+        let mut files = serde_json::Map::new();
+        files.insert(name.to_owned(), Value::Bool(true));
+        meta.insert("Files".into(), Value::Object(files));
+    }
+    if let Some(sha) = expected_sha256.as_deref() {
+        meta.insert("ContentHashSHA256".into(), Value::String(sha.to_owned()));
+    }
+
+    let run_settings = RunSettings {
+        workers: 1,
+        retries: 1,
+        archive: request.archive.clone(),
+        nexus_api_key: nexus_api_key.clone(),
+        nexus_api_base: request.nexus_api_base.clone(),
+        deadlystream_base: request.deadlystream_base.clone(),
+        mega_api_base: request.mega_api_base.clone(),
+        peer: None,
+    };
+
+    let (guide, plan) = if is_nxm {
+        let link = protocol::parse(raw_url)?;
+        let protocol::Link::Nxm { ref key, .. } = link else {
+            bail!("Expected an nxm:// link");
+        };
+        let canonical = crate::resource_index::canonical_url(raw_url);
+        let mut resource_registry = serde_json::Map::new();
+        resource_registry.insert(canonical.clone(), Value::Object(meta));
+        let guide = Guide {
+            components: vec![Component {
+                guid: component_guid.clone(),
+                name: "LinkIdentity".into(),
+                is_selected: true,
+                resource_registry,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        if let Some(name) = request.filename.as_deref()
+            && let Some(existing) = find_existing(&source_dir, name)
+            && existing_valid(
+                &existing,
+                expected_sha256.as_deref(),
+                &request.archive,
+                cancelled,
+            )
+        {
+            let plan = AcquisitionPlan {
+                source_dir: source_dir.clone(),
+                peer_mode: PeerMode::Off,
+                targets: Vec::new(),
+                skipped: vec![PlannedSkip {
+                    component_guid,
+                    registry_url: canonical,
+                    filename: Some(name.to_owned()),
+                    reason: SkipReason::AlreadyPresent,
+                    path: Some(existing),
+                    detail: None,
+                }],
+                warnings: Vec::new(),
+            };
+            (guide, plan)
+        } else {
+            let keyed = key.as_deref().is_some_and(|k| !k.is_empty());
+            let target = ArchiveTarget {
+                component_guid,
+                registry_url: canonical,
+                filename: request.filename.clone(),
+                expected_sha256: expected_sha256.clone(),
+                sources: vec![Source::Origin {
+                    url: nxm_url(&link)?,
+                    provider: Provider::Nexus,
+                    requires: if keyed {
+                        OriginRequirement::None
+                    } else {
+                        OriginRequirement::NexusPremium
+                    },
+                }],
+                shared_destination: None,
+            };
+            let plan = AcquisitionPlan::single(target, &source_dir)?;
+            (guide, plan)
+        }
+    } else {
+        let mut resource_registry = serde_json::Map::new();
+        resource_registry.insert(raw_url.to_owned(), Value::Object(meta));
+        let guide = Guide {
+            components: vec![Component {
+                guid: component_guid.clone(),
+                name: "LinkIdentity".into(),
+                is_selected: true,
+                resource_registry,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let plan_options = PlanOptions {
+            source_dir: source_dir.clone(),
+            resolution: None,
+            peer_mode: PeerMode::Off,
+            user_peers: Vec::new(),
+            nexus_key_present: nexus_api_key.is_some(),
+            archive: request.archive.clone(),
+        };
+        let candidates = vec![DownloadCandidate {
+            index: 0,
+            guid: component_guid,
+        }];
+        let plan = plan_with_cancel(&guide, &candidates, &plan_options, cancelled)?;
+        for skipped in &plan.skipped {
+            if matches!(
+                skipped.reason,
+                SkipReason::InvalidUrl | SkipReason::UnsafeFilename
+            ) {
+                bail!(
+                    "Invalid download link or filename: {}",
+                    skipped.detail.as_deref().unwrap_or("rejected")
+                );
+            }
+        }
+        let plan = discover_with_loopback_ca(
+            &guide,
+            &plan,
+            &plan_options,
+            &run_settings,
+            cancelled,
+            loopback_ca,
+        )?;
+        for skipped in &plan.skipped {
+            if matches!(
+                skipped.reason,
+                SkipReason::InvalidUrl | SkipReason::UnsafeFilename
+            ) {
+                bail!(
+                    "Invalid download link or filename: {}",
+                    skipped.detail.as_deref().unwrap_or("rejected")
+                );
+            }
+        }
+        if plan.targets.is_empty() && plan.skipped.is_empty() {
+            if !plan.warnings.is_empty() {
+                bail!("{}", plan.warnings.join("; "));
+            }
+            bail!("No archive found at download link");
+        }
+        (guide, plan)
+    };
+
+    let report =
+        run_with_source_context(&plan, &run_settings, &guide, cancelled, |_| {}, loopback_ca)?;
+    ensure!(!report.cancelled, "Acquisition cancelled");
+
+    let mut resolved_files: Vec<(PathBuf, Vec<String>)> = Vec::new();
+    for outcome in &report.outcomes {
+        match outcome.status {
+            TargetStatus::Completed => {
+                let target = plan
+                    .targets
+                    .get(outcome.target_index)
+                    .context("Outcome target index out of bounds")?;
+                let path = outcome
+                    .path
+                    .clone()
+                    .context("Completed outcome missing archive path")?;
+                let mut urls = target_source_urls(target);
+                if !is_nxm {
+                    urls.push(raw_url.to_owned());
+                }
+                resolved_files.push((path, urls));
+            }
+            TargetStatus::ManualRequired => {
+                let manual = outcome.manual.as_ref();
+                bail!(
+                    "Download requires manual action ({:?}): {}",
+                    manual.map(|m| m.reason),
+                    outcome
+                        .error
+                        .as_deref()
+                        .unwrap_or_else(|| manual.map_or("", |m| m.url.as_str()))
+                );
+            }
+            TargetStatus::Cancelled => bail!("Acquisition cancelled"),
+            TargetStatus::Failed => {
+                bail!(
+                    "{}",
+                    outcome
+                        .error
+                        .as_deref()
+                        .unwrap_or("Download acquisition failed")
+                );
+            }
+        }
+    }
+    for skipped in &report.skipped {
+        if skipped.reason == SkipReason::AlreadyPresent {
+            let path = skipped
+                .path
+                .clone()
+                .context("Present skip missing archive path")?;
+            let mut urls = vec![skipped.registry_url.clone()];
+            if !is_nxm {
+                urls.push(raw_url.to_owned());
+            }
+            resolved_files.push((path, urls));
+        }
+    }
+    ensure!(
+        !resolved_files.is_empty(),
+        "No archives resolved from download link"
+    );
+
+    let mut derived_entries = Vec::with_capacity(resolved_files.len());
+    let mut paths = Vec::with_capacity(resolved_files.len());
+    for (path, urls) in resolved_files {
+        let entry = crate::p2p::derive_encrypted_torrent_cancelled(
+            &path,
+            &urls,
+            &request.archive,
+            cancelled,
+        )?;
+        if let Some(expected) = expected_sha256.as_deref() {
+            ensure!(
+                entry.sha256.eq_ignore_ascii_case(expected),
+                "Downloaded archive SHA-256 {} does not match expected {}",
+                entry.sha256,
+                expected
+            );
+        }
+        derived_entries.push(entry);
+        paths.push(path);
+    }
+
+    let full_page_snapshot = request.filename.is_none();
+    let registered = crate::resource_index::register_batch(
+        derived_entries,
+        request.settings_dir.as_deref(),
+        full_page_snapshot,
+    )?;
+    let items = registered.into_iter().zip(paths).collect();
+    Ok(DerivedLinkBatch {
+        items,
+        _temp_dir: temp_dir,
+    })
 }

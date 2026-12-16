@@ -156,11 +156,16 @@ impl Engine {
             let (_, section) = entries
                 .get(index)
                 .context("Patcher namespace index is out of range")?;
+            ensure!(
+                ini.section(section).is_some(),
+                "Selected patcher namespace section [{section}] is missing"
+            );
             let filename = ini
                 .field(section, "IniName")
+                .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .context("Selected patcher namespace has no IniName")?;
-            let folder = ini.field(section, "DataPath").unwrap_or("");
+                .unwrap_or(odypatcher::patcher::namespaces::PatcherNamespace::DEFAULT_INI_FILENAME);
+            let folder = ini.field(section, "DataPath").map(str::trim).unwrap_or("");
             // INI values name the mod's own files and folders, never a pattern, so `[`
             // and `]` are literal, consistent with the InstallList names (the reference
             // simulation does not read namespaces.ini).
@@ -204,7 +209,8 @@ impl Engine {
             "Patcher simulation is only available during virtual execution"
         );
         if self.exact_patcher_prediction
-            || contract.is_some_and(|contract| contract.requires_exact_prediction())
+            || (!self.unobserved_external_installer_effects
+                && contract.is_some_and(|contract| contract.requires_exact_prediction()))
         {
             return self.predict_native_patcher(base, destination, arguments, contract, emit);
         }
@@ -281,7 +287,7 @@ impl Engine {
                 continue;
             }
             ensure!(
-                is_mod_path(container),
+                is_mod_path(container) || self.unobserved_external_installer_effects,
                 "InstallList capsule is missing and the patcher cannot create it: {}",
                 container.display()
             );

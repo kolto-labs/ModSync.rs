@@ -240,6 +240,11 @@ impl Guide {
         Self::parse_observed(text, format, false)
     }
 
+    /// Parse an internal canonicalized document without emitting duplicate-option stderr logs.
+    pub(crate) fn parse_preserving_selection_quiet(text: &str, format: &str) -> Result<Self> {
+        Self::parse_observed_with(text, format, false, false)
+    }
+
     /// Markdown's fenced instruction blocks parse through here: the C# Markdown ingest path
     /// never runs load-time duplicate-option removal, so neither may its embedded guides.
     pub(crate) fn parse_without_dedup(
@@ -247,12 +252,21 @@ impl Guide {
         format: &str,
         default_selection: bool,
     ) -> Result<Self> {
-        Self::parse_with(text, format, false, default_selection)
+        Self::parse_with(text, format, false, default_selection, true)
     }
 
     fn parse_observed(text: &str, format: &str, default_selection: bool) -> Result<Self> {
+        Self::parse_observed_with(text, format, default_selection, true)
+    }
+
+    fn parse_observed_with(
+        text: &str,
+        format: &str,
+        default_selection: bool,
+        log_dedup: bool,
+    ) -> Result<Self> {
         let started = std::time::Instant::now();
-        let mut result = Self::parse_with(text, format, true, default_selection);
+        let mut result = Self::parse_with(text, format, true, default_selection, log_dedup);
         let normalized = format.trim().to_ascii_lowercase();
         let kind = canonical_format(&normalized).unwrap_or(
             if normalized.is_empty() || normalized == "auto" {
@@ -284,15 +298,22 @@ impl Guide {
         default_selection: bool,
         budget: &mut yaml::Budget,
     ) -> Result<Self> {
-        Self::parse_with_yaml_budget(text, "yaml", false, default_selection, budget)
+        Self::parse_with_yaml_budget(text, "yaml", false, default_selection, true, budget)
     }
 
-    fn parse_with(text: &str, format: &str, dedup: bool, default_selection: bool) -> Result<Self> {
+    fn parse_with(
+        text: &str,
+        format: &str,
+        dedup: bool,
+        default_selection: bool,
+        log_dedup: bool,
+    ) -> Result<Self> {
         Self::parse_with_yaml_budget(
             text,
             format,
             dedup,
             default_selection,
+            log_dedup,
             &mut yaml::Budget::default(),
         )
     }
@@ -302,17 +323,19 @@ impl Guide {
         format: &str,
         dedup: bool,
         default_selection: bool,
+        log_dedup: bool,
         yaml_budget: &mut yaml::Budget,
     ) -> Result<Self> {
         ensure!(
             text.len() as u64 <= text::GUIDE_LIMIT,
-            "Guide exceeds 8 MiB"
+            "Guide exceeds 32 MiB"
         );
         let text = text.trim_start_matches('\u{feff}');
         let format = format.trim().to_ascii_lowercase();
         if format.is_empty() || format == "auto" {
             for hint in ["toml", "md", "yaml"] {
-                if let Ok(guide) = Self::parse_with(text, hint, dedup, default_selection) {
+                if let Ok(guide) = Self::parse_with(text, hint, dedup, default_selection, log_dedup)
+                {
                     return Ok(guide);
                 }
             }
@@ -321,9 +344,10 @@ impl Guide {
             } else {
                 "json"
             };
-            return Self::parse_with(text, terminal, dedup, default_selection).with_context(|| {
-                format!("Autodetect instruction format: terminal {terminal} parser")
-            });
+            return Self::parse_with(text, terminal, dedup, default_selection, log_dedup)
+                .with_context(|| {
+                    format!("Autodetect instruction format: terminal {terminal} parser")
+                });
         }
         let mut guide: Self = match canonical_format(&format).unwrap_or(&format) {
             "toml" => {
@@ -373,7 +397,10 @@ impl Guide {
                         if value.is_null() {
                             continue;
                         }
-                        if marked_metadata || value.get("fileFormatVersion").is_some() {
+                        if marked_metadata
+                            || value.get("fileFormatVersion").is_some()
+                            || has_provenance_keys(&value)
+                        {
                             ensure!(value.is_object(), "YAML metadata must be a mapping");
                             guide.metadata.insert("metadata".into(), value);
                         } else {
@@ -423,7 +450,7 @@ impl Guide {
         if dedup && canonical_format(&format) != Some("md") {
             let referenced = selection_references(&guide.components);
             for component in &mut guide.components {
-                remove_duplicate_options(component, &referenced);
+                remove_duplicate_options(component, &referenced, log_dedup);
             }
         }
         if default_selection && !guide.components.iter().any(|c| c.is_selected) {
@@ -541,7 +568,7 @@ impl Guide {
             .get("metadata")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
-        for key in CONTENT_FIELDS {
+        for key in CONTENT_FIELDS.iter().chain(PROVENANCE_KEYS.iter()) {
             if let Some(content) = self.metadata.get(*key) {
                 let fields = metadata
                     .as_object_mut()
@@ -570,7 +597,7 @@ impl Guide {
                 if compact {
                     compact_instruction_defaults(&mut value)?;
                 }
-                for key in CONTENT_FIELDS {
+                for key in CONTENT_FIELDS.iter().chain(PROVENANCE_KEYS.iter()) {
                     value.as_object_mut().unwrap().remove(*key);
                 }
                 if metadata.as_object().is_none_or(|m| !m.is_empty()) {
@@ -580,9 +607,36 @@ impl Guide {
                 let mut budget = crate::json_native::ValueBudget::default();
                 crate::json_native::to_toml_pretty(&value, &mut budget)?
             }
-            "json" if explicit_order => serde_json::to_string_pretty(self)?,
+            "json" if explicit_order => {
+                let mut value = serde_json::to_value(self)?;
+                if let Some(prov) = extract_provenance_map(&metadata) {
+                    let meta_obj = value
+                        .as_object_mut()
+                        .unwrap()
+                        .entry("metadata")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(m) = meta_obj.as_object_mut() {
+                        for (k, v) in prov {
+                            m.insert(k, v);
+                        }
+                    }
+                }
+                serde_json::to_string_pretty(&value)?
+            }
+            "json" if self.has_provenance() => {
+                let prov = extract_provenance_map(&metadata).unwrap_or_default();
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "metadata": prov,
+                    "thisMod": &self.components,
+                }))?
+            }
             "json" => serde_json::to_string_pretty(&self.components)?,
-            "xml" => crate::xml::render(&serde_json::to_value(&self.components)?)?,
+            "xml" => crate::xml::render_with_metadata(
+                &serde_json::to_value(&self.components)?,
+                extract_provenance_map(&metadata)
+                    .map(serde_json::Value::Object)
+                    .as_ref(),
+            )?,
             "yaml" => {
                 let mut text = String::new();
                 let mut budget = crate::json_native::ValueBudget::default();
@@ -608,6 +662,78 @@ impl Guide {
         let output = self.render(path.extension().and_then(|s| s.to_str()).unwrap_or("toml"))?;
         let path = std::path::absolute(path)?;
         crate::recovery::atomic_write(&path, output.as_bytes())
+    }
+
+    /// True when at least one optional guide provenance key (`guideVersion`,
+    /// `guideDate`, `guideTag`, `guideRepository`) is present in `metadata`.
+    pub fn has_provenance(&self) -> bool {
+        self.metadata
+            .get("metadata")
+            .is_some_and(has_provenance_keys)
+            || PROVENANCE_KEYS
+                .iter()
+                .any(|key| self.metadata.get(*key).is_some_and(|v| !v.is_null()))
+    }
+
+    /// Optional authored `guideVersion` provenance field.
+    pub fn guide_version(&self) -> Option<&str> {
+        self.provenance_field("guideVersion")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Optional authored `guideDate` provenance field parsed to UTC Unix seconds
+    /// (`YYYY-MM-DD` resolves to `23:59:59Z` of that day so releases uploaded on
+    /// the guide's publication day remain eligible).
+    pub fn guide_date_epoch(&self) -> Option<i64> {
+        let val = self.provenance_field("guideDate")?;
+        if let Some(ts) = val.as_i64() {
+            return Some(ts);
+        }
+        let raw = val
+            .as_str()
+            .or_else(|| {
+                val.get("$__toml_private_datetime")
+                    .and_then(serde_json::Value::as_str)
+            })?
+            .trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            return Some(dt.timestamp());
+        }
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            return date
+                .and_hms_opt(23, 59, 59)
+                .map(|ndt| ndt.and_utc().timestamp());
+        }
+        if let Some(date_prefix) = raw.get(..10)
+            && let Ok(date) = chrono::NaiveDate::parse_from_str(date_prefix, "%Y-%m-%d")
+        {
+            return date
+                .and_hms_opt(23, 59, 59)
+                .map(|ndt| ndt.and_utc().timestamp());
+        }
+        raw.parse::<i64>().ok()
+    }
+
+    fn provenance_field(&self, canonical_key: &str) -> Option<&serde_json::Value> {
+        if let Some(inner) = self
+            .metadata
+            .get("metadata")
+            .and_then(serde_json::Value::as_object)
+            && let Some((_, v)) = inner
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case(canonical_key) && !v.is_null())
+        {
+            return Some(v);
+        }
+        self.metadata
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(canonical_key) && !v.is_null())
+            .map(|(_, v)| v)
     }
 
     /// The GUIDs a Dependency or Restriction (of a component or an instruction) finds
@@ -953,8 +1079,8 @@ impl Guide {
 
     /// Whether `parse(text, "auto")` reads `text` as Markdown.
     pub fn markdown_text(text: &str) -> bool {
-        Self::parse_with(text, "toml", true, true).is_err()
-            && Self::parse_with(text, "md", true, true).is_ok()
+        Self::parse_with(text, "toml", true, true, false).is_err()
+            && Self::parse_with(text, "md", true, true, false).is_ok()
     }
 
     /// C# `convert` (`ModBuildConverter.HandleDependencyResolutionErrors` over
@@ -1340,6 +1466,7 @@ fn option_has_selection_identity(
 fn remove_duplicate_options(
     component: &mut Component,
     referenced: &BTreeSet<crate::guid::Identity>,
+    log_dedup: bool,
 ) {
     let mut drop = vec![false; component.options.len()];
     let mut dropped = BTreeSet::new();
@@ -1358,11 +1485,13 @@ fn remove_duplicate_options(
                 if let Some(id) = guid_key(&duplicate.guid) {
                     dropped.insert(id);
                 }
-                eprintln!(
-                    "Component '{}': Duplicate option detected - '{}' (GUID: {}) has identical \
-                     instructions to '{}' (GUID: {}). Removing duplicate.",
-                    component.name, duplicate.name, duplicate.guid, kept.name, kept.guid
-                );
+                if log_dedup {
+                    eprintln!(
+                        "Component '{}': Duplicate option detected - '{}' (GUID: {}) has identical \
+                         instructions to '{}' (GUID: {}). Removing duplicate.",
+                        component.name, duplicate.name, duplicate.guid, kept.name, kept.guid
+                    );
+                }
             }
         }
     }
@@ -1768,4 +1897,40 @@ fn tomlyn_text(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+pub const PROVENANCE_KEYS: [&str; 4] = ["guideVersion", "guideDate", "guideTag", "guideRepository"];
+
+pub(crate) fn has_provenance_keys(value: &serde_json::Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    PROVENANCE_KEYS.iter().any(|target| {
+        obj.iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case(target) && !v.is_null())
+    })
+}
+
+pub(crate) fn extract_provenance_map(
+    value: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let obj = value.as_object()?;
+    let mut out = serde_json::Map::new();
+    for canonical in PROVENANCE_KEYS {
+        if let Some((_, v)) = obj
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(canonical) && !v.is_null())
+        {
+            let normalized = if let Some(dt) = v
+                .get("$__toml_private_datetime")
+                .and_then(serde_json::Value::as_str)
+            {
+                serde_json::Value::String(dt.to_owned())
+            } else {
+                v.clone()
+            };
+            out.insert(canonical.to_owned(), normalized);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }

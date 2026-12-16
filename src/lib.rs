@@ -17,6 +17,7 @@ pub mod host_metadata;
 pub mod install_progress;
 pub mod merge;
 pub mod model;
+pub(crate) mod overlay_transport;
 pub mod p2p;
 pub mod patcher;
 pub mod paths;
@@ -24,6 +25,7 @@ pub mod peer_acquire;
 pub mod peer_sharing;
 pub mod phase;
 pub mod recovery;
+pub mod resource_index;
 pub mod validation;
 pub mod vendor_installer;
 

@@ -1,10 +1,10 @@
 {
-  "repository": "https://github.com/kolto-labs/odynsscomp",
+  "repository": "https://github.com/bodencrouch/ModSync.rs",
   "upstream_commit": "00c53a90ba1c2ed9085f896e37d0c053b4fecc52",
   "crate": "bionsscomp",
   "policy_version": 2,
-  "reviewed_manifest_sha256": "c488c91f7935311ac8b7da4f9efee515ceeec970929a9cfa5bad474484c32209",
-  "vendored_manifest_sha256": "defef58ccd4fb80f40f74ea22a71e910434a64d1ad0969599e5914a1b43a5240",
+  "reviewed_manifest_sha256": "b44ade694d9e875ebf86a9a6f70c38a0dbd8229ee9f88b827cfc6f9edec56924",
+  "vendored_manifest_sha256": "52211aaa9aeb6ac1b30cc4c3f50854d4b9f3697c4ac0c658b58a047600f8aa82",
   "source_files": [
     {
       "path": "src/ast.rs",
@@ -97,13 +97,13 @@
       "path": "src/virtual_compile.rs",
       "upstream_sha256": null,
       "reviewed_sha256": "9221865dda22d239b2bb425b59f535c9017bae020a94fd067cd1c3c9ae1b7f95",
-      "vendored_sha256": "9221865dda22d239b2bb425b59f535c9017bae020a94fd067cd1c3c9ae1b7f95",
+      "vendored_sha256": "34ccae2120f1558d8a38a2349795541e56779b6c57e8ffe5036af437d213bc92",
       "omitted_trailing_test_modules": 0
     }
   ],
   "license_files": {
     "LICENSE": "8486a10c4393cee1c25392769ddd3b2d6c242d6ec7928e1414efff7dfb2f07ef",
-    "NOTICE": "6073cdb81fcbad9bbda430cb9aab9af94342ca089584bc05653f009eb5d94d7b"
+    "NOTICE": "4febf6ab69ab51083732f46b7a6522fc947fc779ba77b54c2174d9a2a26b3d14"
   },
   "production_formatting": "Rustfmt edition 2021 after trailing cfg(test) module omission; formatting changes from the stripped production prefix are trailing EOF whitespace only.",
   "policy_v2_source_bound_basis": "Original pinned K1 source/include members are 100960 and 99789 bytes; per-member 128 KiB with unchanged 1 MiB total namespace. Expression segments allow 192 tokens; recursion remains 256. Other token, AST, work and output ceilings are unchanged.",

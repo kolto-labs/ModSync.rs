@@ -294,6 +294,43 @@ class ListingTests(ClientTestCase):
         everything = self.client.list_artifacts(include_expired=True)
         self.assertEqual(sorted(item["id"] for item in everything), [1, 2, 3])
 
+    def test_total_count_drift_without_rel_next_succeeds(self):
+        for index in range(1, 104):
+            self.api.add(index, "blob-%d" % index)
+
+        def page_responder(handler, record):
+            page = int(record["query"]["page"][0])
+            window = self.api.artifacts[(page - 1) * 100 : page * 100]
+            link = (
+                '<https://api.github.com/artifacts?page=2>; rel="next"'
+                if page == 1
+                else '<https://api.github.com/artifacts?page=1>; rel="prev"'
+            )
+            send(handler, 200, {"total_count": 105, "artifacts": window}, {"Link": link})
+
+        self.api.override(lambda r: r["method"] == "GET" and r["path"] == BASE, page_responder, times=2)
+        result = self.client.list_artifacts()
+        self.assertEqual(len(result), 103)
+
+    def test_short_middle_page_with_rel_next_continues_paging(self):
+        for index in range(1, 104):
+            self.api.add(index, "blob-%d" % index)
+
+        def page_responder(handler, record):
+            page = int(record["query"]["page"][0])
+            if page == 1:
+                window = self.api.artifacts[:98]
+                link = '<https://api.github.com/artifacts?page=2>; rel="next"'
+            else:
+                window = self.api.artifacts[98:]
+                link = '<https://api.github.com/artifacts?page=1>; rel="prev"'
+            send(handler, 200, {"total_count": 105, "artifacts": window}, {"Link": link})
+
+        self.api.override(lambda r: r["method"] == "GET" and r["path"] == BASE, page_responder, times=2)
+        result = self.client.list_artifacts()
+        self.assertEqual(len(result), 103)
+        self.assertEqual([r["query"]["page"] for r in self.api.hits("/artifacts")], [["1"], ["2"]])
+
 
 class RedirectAndDownloadTests(ClientTestCase):
     def test_resolve_url_does_not_follow_redirect(self):

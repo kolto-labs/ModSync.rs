@@ -152,6 +152,22 @@ fn ordinary(path: &Path) -> Result<std::fs::Metadata> {
     Ok(metadata)
 }
 
+/// Copy the complete payload into a fresh directory under `parent` so
+/// namespace selection and relative assets retain their layout without
+/// altering source INIs or placing executables under `$TMPDIR`.
+pub(super) fn stage_in(
+    parent: &Path,
+    source: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(tempfile::TempDir, std::path::PathBuf)> {
+    ensure!(
+        ordinary(source)?.is_dir(),
+        "Patcher source must be a directory"
+    );
+    let owner = tempfile::Builder::new().prefix("pkg-").tempdir_in(parent)?;
+    stage_into(owner, source, cancelled)
+}
+
 /// Copy the complete payload so namespace selection and relative assets retain
 /// their layout, while preparation and backend writes cannot alter source INIs.
 pub(super) fn stage(
@@ -163,6 +179,14 @@ pub(super) fn stage(
         "Patcher source must be a directory"
     );
     let owner = tempfile::tempdir()?;
+    stage_into(owner, source, cancelled)
+}
+
+fn stage_into(
+    owner: tempfile::TempDir,
+    source: &Path,
+    cancelled: &AtomicBool,
+) -> Result<(tempfile::TempDir, std::path::PathBuf)> {
     let root = owner.path().join(
         if source
             .file_name()
@@ -337,6 +361,51 @@ pub(super) fn disable_external_compilers(installer: &mut odypatcher::ModInstalle
         .patches_nss
     {
         script.nwnnsscomp_path = None;
+    }
+    Ok(())
+}
+
+/// Preserve the original TSLPatcher / legacy HoloPatcher Override shadowing
+/// policy (`ignore` rather than modern HoloPatcher's `warn`) for reviewed
+/// native patcher contracts, keeping explicit `rename` directives untouched.
+pub(super) fn preserve_legacy_override_policy(
+    contract: Option<&crate::archive_generation::reviewed_manual::NativePatcherContract>,
+    installer: &mut odypatcher::ModInstaller,
+) -> Result<()> {
+    let Some(contract) = contract else {
+        return Ok(());
+    };
+    if contract.tomb_shadow_identity_observation() {
+        return Ok(());
+    }
+    let config = installer
+        .config()
+        .map_err(|error| anyhow::anyhow!("Read native patch configuration: {error}"))?;
+    let clear_warn = |base: &mut odypatcher::patcher::mods::template::ModBase| {
+        if base
+            .override_type
+            .eq_ignore_ascii_case(odypatcher::patcher::mods::template::OverrideType::WARN)
+        {
+            base.override_type = odypatcher::patcher::mods::template::OverrideType::IGNORE.into();
+        }
+    };
+    for item in &mut config.install_list {
+        clear_warn(&mut item.base);
+    }
+    for item in &mut config.patches_2da {
+        clear_warn(&mut item.base);
+    }
+    for item in &mut config.patches_gff {
+        clear_warn(&mut item.base);
+    }
+    for item in &mut config.patches_ncs {
+        clear_warn(&mut item.base);
+    }
+    for item in &mut config.patches_nss {
+        clear_warn(&mut item.base);
+    }
+    for item in &mut config.patches_ssf {
+        clear_warn(&mut item.base);
     }
     Ok(())
 }

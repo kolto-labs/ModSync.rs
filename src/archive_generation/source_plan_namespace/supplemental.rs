@@ -493,7 +493,8 @@ pub(super) fn entries() -> Result<Vec<ProgramEntry>> {
         );
         let mut raw = Guide::parse(std::str::from_utf8(guide)?, "md")?;
         draft::generate(&mut raw);
-        let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&raw)?, "json")?;
+        let canonical =
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(&raw)?, "json")?;
         ensure!(
             raw.components.len() == count && canonical.components.len() == count,
             "Supplemental full original owner inventory changed"

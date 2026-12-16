@@ -85,6 +85,31 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(game_seed.valid_sha256(DIGEST[:-1]))
         self.assertFalse(game_seed.valid_sha256("g" * 64))
 
+    def test_rclone_uri_requires_rclone_conf_and_rejects_traversal(self):
+        import base64
+        conf = base64.b64encode(b"[MODCACHE]\ntype = drive\n").decode()
+        seed, reason = game_seed.read_config("k1", {
+            "GAME_SEED_URL_K1": "rclone://MODCACHE/modsync-ci-seed/seed-k1-v2.bin",
+            "GAME_SEED_KEY_K1": KEY,
+        })
+        self.assertIsNone(seed)
+        self.assertIn("GAME_SEED_RCLONE_CONF_B64", reason)
+
+        seed, reason = game_seed.read_config("k1", {
+            "GAME_SEED_URL_K1": "rclone://MODCACHE/../escape.bin",
+            "GAME_SEED_KEY_K1": KEY,
+            "GAME_SEED_RCLONE_CONF_B64": conf,
+        })
+        self.assertIsNone(seed)
+
+        seed, reason = game_seed.read_config("k1", {
+            "GAME_SEED_URL_K1": "rclone://MODCACHE/modsync-ci-seed/seed-k1-v2.bin",
+            "GAME_SEED_KEY_K1": KEY,
+            "GAME_SEED_RCLONE_CONF_B64": conf,
+        })
+        self.assertEqual(reason, "")
+        self.assertEqual(seed.url, "rclone://MODCACHE/modsync-ci-seed/seed-k1-v2.bin")
+
 
 class CommandTests(unittest.TestCase):
     def test_curl_command_keeps_url_out_of_argv(self):
@@ -147,6 +172,19 @@ class DownloadTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):
                 game_seed.download(seed, archive, runner=runner, attempts=1)
             self.assertFalse(archive.exists())
+
+    def test_rclone_download_writes_temp_config_and_cleans_up(self):
+        import base64
+        conf = base64.b64encode(b"[MODCACHE]\ntype = drive\n").decode()
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "seed.bin"
+            runner = mock.Mock(return_value=SimpleNamespace(returncode=0))
+            seed = game_seed.Seed("rclone://MODCACHE/modsync-ci-seed/seed-k1-v2.bin", "GAME_SEED_KEY_K1", "")
+            self.assertTrue(game_seed.download(seed, archive, runner=runner, environ={"GAME_SEED_RCLONE_CONF_B64": conf}))
+            cmd = runner.call_args.args[0]
+            self.assertEqual(cmd[:3], ["rclone", "copyto", "--config"])
+            self.assertEqual(cmd[-2:], ["MODCACHE:modsync-ci-seed/seed-k1-v2.bin", str(archive)])
+            self.assertFalse(Path(cmd[3]).exists())
 
 
 class ZstdTests(unittest.TestCase):
@@ -246,6 +284,31 @@ class CommandLineTests(unittest.TestCase):
                     with contextlib.redirect_stdout(out):
                         self.assertEqual(game_seed.command_restore(args), 1)
                 self.assertIn("::error::", out.getvalue())
+
+
+    def test_rclone_parts_download_reassembles_sorted_parts(self):
+        import base64
+        conf_b64 = base64.b64encode(b"[MODCACHE]\ntype = drive\n").decode("ascii")
+        env = {
+            "GAME_SEED_URL_K1": "rclone-parts://MODCACHE/modsync-ci-seed/seed-k1-v2",
+            "GAME_SEED_KEY_K1": "secret",
+            "GAME_SEED_RCLONE_CONF_B64": conf_b64,
+        }
+        seed, err = game_seed.read_config("k1", env)
+        self.assertEqual(err, "")
+        self.assertIsNotNone(seed)
+        with tempfile.TemporaryDirectory() as directory:
+            out_archive = Path(directory) / "seed.bin"
+            def fake_runner(cmd, **kwargs):
+                self.assertEqual(cmd[:2], ["rclone", "copy"])
+                self.assertEqual(cmd[-2], "MODCACHE:modsync-ci-seed/seed-k1-v2")
+                parts_dir = Path(cmd[-1])
+                (parts_dir / "part.001").write_bytes(b"world")
+                (parts_dir / "part.000").write_bytes(b"hello ")
+                return SimpleNamespace(returncode=0)
+            ok = game_seed.download(seed, out_archive, runner=fake_runner, environ=env)
+            self.assertTrue(ok)
+            self.assertEqual(out_archive.read_bytes(), b"hello world")
 
 
 if __name__ == "__main__":

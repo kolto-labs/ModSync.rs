@@ -39,9 +39,9 @@ const DATA: &[u8] = include_bytes!("source_plan_namespace_authority.json");
 const DATA_SHA: &str = "ebe33970bcd62beedc641b7a814cd1544377ecc66f42f5adbcc8d02aa293100d";
 const MAX_ARCHIVE: u64 = 128 * 1024 * 1024;
 const MAX_MEMBER: u64 = 128 * 1024 * 1024;
-const MAX_EXPANDED: u64 = 512 * 1024 * 1024;
+const MAX_EXPANDED: u64 = 1024 * 1024 * 1024;
 const MAX_INI: u64 = 2 * 1024 * 1024;
-const MAX_ENTRIES: usize = 10000;
+const MAX_ENTRIES: usize = 25000;
 type PinnedGuide = (
     &'static [u8],
     &'static str,
@@ -290,7 +290,8 @@ fn load_compiled() -> Result<Compiled> {
             .iter()
             .map(serde_json::to_value)
             .collect::<std::result::Result<_, _>>()?;
-        let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&raw)?, "json")?;
+        let canonical =
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(&raw)?, "json")?;
         ensure!(
             raw_values.len() == *count && canonical.components.len() == *count,
             "Original namespace owner inventory differs"
@@ -1606,10 +1607,13 @@ fn validate_configuration(
             .message
             .starts_with("There are some orphaned ini sections")
         {
+            // The patcher's note lists the orphaned sections; a reviewer needs that
+            // exact set to classify them, so the refusal carries it.
             ensure!(
                 inactive_sections::classify(entry, &parser, &log.message)?
                     || source_revisions_uniform::classify_inactive(entry, &parser, &log.message)?,
-                "Selected namespace has unclassified inactive sections"
+                "Selected namespace has unclassified inactive sections: {}",
+                log.message.trim().replace('\n', ", ")
             );
         }
     }
@@ -1671,9 +1675,11 @@ fn validate_configuration(
                     .components()
                     .next()
                     .is_some_and(|part| part.as_os_str().eq_ignore_ascii_case("modules"))
-                && destination
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("mod"));
+                && destination.extension().is_some_and(|extension| {
+                    extension.eq_ignore_ascii_case("mod")
+                        || extension.eq_ignore_ascii_case("rim")
+                        || extension.eq_ignore_ascii_case("erf")
+                });
             let loose = base.destination.eq_ignore_ascii_case("override");
             ensure!(
                 !base.replace_file
@@ -1710,6 +1716,14 @@ fn validate_configuration(
                     let source = selected_data
                         .join(folder(&install.base.sourcefolder)?)
                         .join(literal(&install.base.sourcefile.replace('\\', "/"))?);
+                    let relative_seed = source
+                        .strip_prefix(tree)?
+                        .to_str()
+                        .context("Non UTF8 module seed")?;
+                    let source = inventory_member(row.members.iter(), relative_seed)?
+                        .filter(|member| !member.directory)
+                        .map(|member| tree.join(&member.path))
+                        .unwrap_or(source);
                     ensure!(
                         source.canonicalize()?.starts_with(tree),
                         "Preceding module seed escaped package"
@@ -2089,7 +2103,8 @@ fn load_programs() -> Result<BTreeMap<String, ProgramEntry>> {
         );
         let mut raw = Guide::parse(std::str::from_utf8(guide)?, "md")?;
         draft::generate(&mut raw);
-        let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&raw)?, "json")?;
+        let canonical =
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(&raw)?, "json")?;
         ensure!(
             raw.components.len() == *count && canonical.components.len() == *count,
             "Original program owner inventory changed"

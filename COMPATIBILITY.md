@@ -1,5 +1,25 @@
 # Compatibility and proof boundaries
 
+## Acquisition identity and sharing fixes — 2026-12-08
+
+Metadata discovery uses only the selected transport's trackers. Nexus file/version
+pins and guide-date selection fail closed; unknown upload dates do not qualify.
+DeadlyStream preserves changelog selection and checks revision IDs through nested
+discovery; historical downloads omit unverified current-release version/date.
+Revision provenance includes original links, every redirect hop, and nested selection
+pages, including dynamically discovered `/files/download/<id>` paths.
+Concurrent sharing records reference one torrent per infohash. Upload bytes accrue
+to its owning record; ownership transfers when that record releases its reference,
+and only the final release deletes the torrent.
+
+The upstream librqbit 9.0.1 session still unconditionally binds a UDP tracker socket.
+Disabled listeners, DHT, local discovery and UPnP do not eliminate that bind;
+this does not establish full firewall parity. No dependency fork is included.
+
+## Fallback acquisition — 2026-12-08
+
+Download acquisition defaults to automatic fallback across configured sources before prompting for manual browser downloads, verifying SHA-256 checksums and archive integrity prior to publishing to the mod directory.
+
 ## Ordered filesystem prediction and lane comparison — 2026-11-16
 
 `predict` shares rooted guide loading, selection, phase preparation and instruction
@@ -337,6 +357,158 @@ placeholders survive conversion but still fail Rust execution. This does not clo
 F01/F05, full validation or complete format/action parity. Five production gates
 pass and53 frozen entries remain unchanged; no Rust tests were run.
 
+## K1 recipe book matches the current draft again; two refusals name their cause, 2026-11-24 UTC
+
+Engine data and two error messages; no behaviour of a successful install changed. No
+Rust tests were run.
+
+K1 install lanes stopped at `guide_selection` with `Component differs from exact reviewed
+recipe context` for Stunbaton HD and Zaalbar HD. The guide and the archives were
+unchanged. The recipe book `src/archive_generation/reviewed_manual_k1.json` still
+embedded the options that the draft produced before negated recommendations stopped
+becoming options (the "recommend against" entry below): two for Stunbaton HD, one for
+Zaalbar HD. Those options carried no instructions, dependencies or restrictions and no
+plan step referred to them. Recipes 32 and 41 now hold the components the engine drafts
+today, with their digests, and the book hash and the master data hash that pin them were
+updated in `reviewed_manual.rs`, `reviewed_master.rs`, `reviewed_master/uco.rs`,
+`reviewed_master_k1.json` and `tools/modsync-ci/ports.py`.
+
+Proof boundary. With the built CLI, all 66 recipes' raw and canonical input components
+equal the engine's current output for the compiled K1 guide, and every embedded digest
+matches. The archive-bound path that raised the refusal needs the mod archives and was
+not run locally; the next K1 install lane is the proof.
+
+Two refusals now carry what a reviewer needs. `UCO prerequisite differs from its complete
+compiled original definition` names the prerequisite's GUID and name and the top-level
+fields that differ. `Selected namespace has unclassified inactive sections` lists the
+orphaned sections the patcher reported; K1 Taris Rapid Transit hits it and has no
+classification yet, which is not fixed here.
+
+The first refusal then named its cause in run 45329233118: The Sith Lords Restored
+Content Mod (`bee5a72b`), differing in `Instructions` and `VendorInstallerBinding`. The
+vendor installer binding rewrites that component, and the UCO definition comparison knew
+how to recover the original from three other generators but not from this one.
+`vendor_installer::declared_original_definition` now returns the binding's stored input
+component, admitted only while it still equals the reviewed context, and the comparison
+uses it. As with the other three, this is a definition comparison only and never proof
+that the installer ran. Checked locally: the stored input equals the engine's draft of
+that component from the compiled K2 guide in every field but the loader form of
+`Language`, which the run did not report as differing. Run 45337846523 (commit
+`69916fa`) confirmed it: the comparison passed that component and four more and stopped
+at the next one.
+
+That next one is Maintenance Officer Realistic Reskin (`a2072211`), differing in
+`ArchiveMethodBinding` and `Instructions`: the same gap for the archive method binding.
+`resolved::declared_original_definition` now restores the method-only component that
+binding was made from (instructions, options and the binding receipt removed), admitted
+only if the result is method-only again, and the comparison uses it. The refusal now
+lists every differing prerequisite at once instead of the first. Whether any of the
+remaining seven prerequisites differs is shown by the next K2 lane.
+
+## CI archive cache recovers a pinned version after a renamed re-upload, 2026-11-24 UTC
+
+Python CI tooling only. The pinned-version recovery of 2026-11-23 was keyed by archive
+file name, so an author who re-uploaded under a new name slipped past it: DeadlyStream
+`544-partyswap` now serves `PartySwap 1.6.1.7z`, the K2 plan pins `PartySwap 1.5.7z`,
+and the new bytes were stored as an ordinary update. `cache.renamed_plan_pin` now links
+an unpinned DeadlyStream file name on a single-file page to a plan pin when the two
+names are equal once version numbers and extension are ignored, that pin is the only
+such candidate, and its bytes are not already in the cache. The version history is then
+walked as before and a match is stored under the pinned name.
+
+Because the link by name is a guess, a pin that is not in the history does not fail the
+item: the current upload is kept as before, a warning is printed and the entry records
+`pin_not_in_history` with every hashed version. Multi-file pages, direct links, other
+providers and cached objects that are never re-downloaded are unchanged; the last is why
+`Heyorange_s_Sith Uniform_Reformation_Revised.zip`, whose reviewed `.7z` revision is
+served from the artifact store, is not recovered by this. Covered by
+`test_cache_version_history.py` (16 tests, offline HTML fixtures). Live proof: in run
+45329233118 (commit `8eb1cef`) the archive stage hashed `PartySwap 1.6.1.7z` and
+`PartySwap 1.6.7z`, found the pinned bytes as the third version and restored them as
+`PartySwap 1.5.7z`.
+
+## CI release candidates download one drawn mod per run live, 2026-11-24 UTC
+
+Python CI tooling and workflow policy only; no Rust source changed and no Rust tests
+were run. A third download mode, `sample`, joins `cache-first` and `refresh`. The archive
+stage draws exactly one archive source per run, across all requested games, from the
+run id and attempt (`fullrun_stage.sample_draw`; policy-skipped helpers are never
+drawn), restores that one source with `--download-mode refresh`, then restores every
+source from the verified cache. The stage fails unless the drawn source's report shows a real provider attempt.
+Release candidates now default to `sample` instead of `refresh`; `refresh` remains
+selectable and still satisfies the release gate, `cache-first` still does not.
+
+This narrows a proof boundary on purpose. A release-candidate run no longer shows that
+every provider was attempted, only the one drawn source, so a broken download for
+any other mod is found when its turn is drawn or when a `refresh` run is requested.
+In exchange a run no longer asks DeadlyStream and Nexus for every archive. A provider
+attempt that ends in a verified cache fallback still counts as an attempt, as it did for
+`refresh`. Covered by `test_fullrun_sample.py` (13 tests, three of them for the identity receipts); run 45303323274
+showed the earlier one-per-game form downloading its drawn sources live; the one-per-run
+form is proven by its first run.
+
+## CI creates one P2P identity per pinned archive version, 2026-11-24 UTC
+
+Python CI tooling only; no Rust source changed and no Rust tests were run. A pinned
+version is its archive bytes (`archive_sha256`) plus its file name, and
+`tools/modsync-ci/torrent_identity.py` derives the BitTorrent v1 info hash and magnet
+for that pair with the rules of `src/p2p.rs::rebuild_single_info` (one file, 2 MiB
+pieces, the pinned creator's extra empty checksum on an exact piece boundary). The same
+bytes under the same name always give the same info hash; another name is another
+torrent, which is why every pinned magnet must state its name (`dn`).
+
+P2P now has two separate CI tests:
+
+1. Identity. `test_torrent_identity.py` (12 tests) recreates five info hashes that the
+   production CLI reported as `rebuilt` for the same bytes and names
+   (`torrent-seed --authored-magnet` with a wrong hash, checked on 2026-11-24, including
+   files of exactly one and two pieces), checks that all 200 K1 and 159 K2 pinned file
+   names are valid torrent names, and validates the pin files
+   `tools/modsync-ci/fixtures/ci/{k1,k2}-p2p-identity.json`. The archive stage then
+   creates the identity of every pinned version whose verified bytes are in its object
+   cache and uploads a public `p2p-identity` receipt. A version whose identity cannot be
+   created, or differs from its pin, fails that stage; an existing pin is never replaced.
+2. Transfer. The two-device loopback (`p2p_loopback.py`) is unchanged in what it
+   transfers and additionally requires the pinned torrent creator to mint the same info
+   hash as `torrent_identity.py` for its fixture.
+
+Pinned: 199 of 200 K1 and all 159 K2 versions. Run 45303323274 (commit `cdc8710`)
+gave the first 106 and 85; the rest had no bytes left because the identity step ran
+after the stage had trimmed its object cache to the 2.5 GiB bound. The stage now creates
+the identities itself, just before that trim (`fullrun_stage.p2p_identities`), and the
+workflow step reads those receipts. Run 45322164517 (commit `f639619`) then gave 93 and
+73 more. Each of the first 191 pins was recreated on two later runners (runs
+45312276943 and 45322164517) and matched every time. K2 `PartySwap 1.5.7z` followed in
+run 45329233118, once the renamed re-upload was recovered (entry above); that run also
+recreated all 357 earlier pins and each matched. Still unpinned, with no verified bytes
+in any run: K1 `Heyorange_s_Sith Uniform_Reformation_Revised.zip`, whose page now serves
+a reviewed `.7z` revision from the artifact store. In run 45303323274
+the second test passed, so the torrent creator minted the info hash that
+`torrent_identity.py` computed for the loopback fixture.
+
+Limits. The pins live beside the manual plans because the plan parser rejects unknown
+keys. No long-lived seeder exists, so neither test shows that a pinned version can be
+fetched from a public swarm. ModSync itself still accepts a magnet without a name and
+falls back to the local file name; the name requirement is enforced for CI pins only.
+
+## CI archive refresh recovers the manual-plan-pinned DeadlyStream version, 2026-11-23 UTC
+
+The CI archive cache (`tools/modsync-ci/cache.py`, Python CI tooling only; the Rust
+downloader is unchanged) now holds DeadlyStream downloads to the manual plans'
+`archive_sha256` pins (`tools/modsync-ci/fixtures/ci/{k1,k2}-manual-plan.json`). Authors
+re-upload files: K1 Twi'lek Male NPC Diversity moved to v1.2 on 2026-11-18, the refresh
+stored the new bytes as a normal update, and every install lane then stopped at
+`observe_k1_bound_model` with `source_program_archive_identity_changed`. A download whose
+file name the plans pin to other bytes now walks the page's version history
+(`?changelog=<id>` → `?do=download&version=<id>`), hashes each past version, records
+every hash in the entry's `version_history`, and keeps the first that matches, stored
+under the pinned name. No match fails the item with `pinned-version-not-in-history`; the
+unpinned bytes are never stored, and a cached object that contradicts a pin no longer
+counts as a cache hit or a fallback. File names without a plan pin behave as before.
+An unreadable or malformed plan stops the run. Covered by
+`test_cache_version_history.py` (12 tests, offline HTML fixtures); the live changelog
+markup was confirmed on the Twi'lek page, and the first CI refresh is the live proof.
+
 ## DeadlyStream pages with loose files or non-ASCII file names, 2026-11-14 UTC
 
 A DeadlyStream page that offers an archive beside a loose file now plans only its
@@ -657,7 +829,7 @@ Guide preamble from structured input: `draft::guide_defaults` now also reads `me
 
 `tools/check_drafts.py` compares the pinned C# service's raw objects rather than relying on lossy C# JSON export. It assigns the input's prose fields directly because the legacy JSON loader drops some installation warnings. Across 19 focused cases and four desktop guide component sets (669 component records), instructions, option names/descriptions/selections, warnings, gaps and conditional notes matched with zero differences. The corpus inputs are parsed component JSON, so this proves the draft stage, not complete C# Markdown ingestion or installation. Source/input hashes and scope are in `docs/parity/draft-check.json`. Since 2026-10-04 a drafted Rename deliberately differs (see "Drafted Renames" below).
 
-Some reference drafts are demonstrably incomplete interpretations: generic patterns can yield one-letter folder names, and numeric ranges can yield root placeholders. Matching them does not certify a correct install. Complete local archive-based generation, full direct-Markdown preflight rules (including 4GB/widescreen exclusions), editing unresolved drafts and full-build acceptance remain open. The Rust review gate enforces the draft service's never-auto-trust contract; C# direct-Markdown preflight currently counts flagged drafts as executable without that gate. This workflow difference must be reconciled before claiming full parity.
+Some reference drafts are demonstrably incomplete interpretations: generic patterns can yield one-letter folder names, and numeric ranges can yield root placeholders. Matching them does not certify a correct install. Explicit drafting no longer produces these; see "Corrected drafting on request, 2026-11-23 UTC". Complete local archive-based generation, full direct-Markdown preflight rules (including 4GB/widescreen exclusions), editing unresolved drafts and full-build acceptance remain open. The Rust review gate enforces the draft service's never-auto-trust contract; C# direct-Markdown preflight currently counts flagged drafts as executable without that gate. This workflow difference must be reconciled before claiming full parity.
 
 All 31 regular local integration tests pass with and without desktop features, alongside formatting and Clippy. Native X11 acceptance exercised automatic drafting, rejection before review, visible instructions/diagnostics, acceptance, validation, and an isolated install whose resulting bytes and source removal were verified. The preceding Markdown commit's Windows CI failure was an LF-only malformed-input test transform against a CRLF checkout; the test now normalizes line endings before mutation.
 
@@ -1347,6 +1519,16 @@ The issue texts keep Rust's wording, without C#'s `ERROR: <component>:` prefix. 
 [gate-collect proof](docs/parity/fomod-gate-collect-proof/README.md), 67/67 checks (22
 fail on `d78aea2`); contract in [fomod-gate-collect.md](docs/parity/fomod-gate-collect.md).
 
+## Drafts need a review after drafting, 2026-11-15 UTC
+
+No behavior changes. The drafter will always misread some guide prose, and every draft
+still needs an explicit review before it installs. The site now says so where players
+and guide authors read it (instruction files, safety, desktop) and lists real
+misreadings from the KOTOR 1 Full Build: folder names guessed from ordinary words
+(`files in the Creatures`, a one-letter `f`, `the`), advice read as options, steps that
+only the mod's readme gives, and method-only entries that draft nothing. How to make a
+reviewed instruction set is in `docs/draft-review.md`.
+
 ## Download recommendations phrased against an option, 2026-11-14 UTC
 
 Markdown drafting turned a download recommendation phrased against something into an
@@ -1362,6 +1544,53 @@ preselects 2 instead of 5 (`Base install` and the HQ Cockpit Skyboxes medium opt
 The 4 unselected options C# also drafts from loose wording (`and install both`, `only
 the`, `a non-English mod`, `mod`) are kept. An option's GUID depends on its position,
 so an option that followed a skipped one gets a new GUID.
+
+## Corrected drafting on request, 2026-11-23 UTC
+
+An explicit interactive request to draft from prose via the desktop "Draft instructions
+from prose" button uses a corrected reading (`draft::generate_corrected`).
+`convert --parse-directions`, load-time drafting (desktop file-open, CLI
+install/validate, `fetch-downloads`), and every reviewed-recipe binding keep
+`draft::generate`, which preserves the pinned C# output byte for byte. Reviewed recipes
+compare a fresh draft of their source guide with stored, SHA-256 pinned inputs, and a
+guide opened for install must still match them, so that output cannot change.
+
+The corrected reading drafts a step only when its source names a file, a file list, a
+wildcard, a quoted name, a path or a named folder:
+
+- A folder name comes from the words before "folder", after the last "in", "from",
+  "within" or "inside" and without a leading article. "move all the files in the
+  Creatures folder" drafts `Creatures\*`, not `the\*`; "Move everything from the
+  Straight Fixes, Resolution Fixes, and Aesthetic Improvements folders" drafts the three
+  folders, not `e\*`; "files from the mod's Override folder" drafts `Override\*`.
+- The pinned catch-all patterns end on a lazy source with nothing required after it, so
+  they capture one letter (`f` from "the files"). The corrected ones run the source to a
+  destination, punctuation, a joining word or the end of the step.
+- Prose with no such source ("move the files from the patch", "the movie files",
+  "Extract the mod"), a choice ("from one of those folders", "Malak (Red Eyes) or Malak
+  (Blue Eyes)"), a described folder ("the corresponding folder", "the resolution folder
+  corresponding to ..."), a count ("the 7 folders"), a folder of the game ("your main
+  game folder"), files picked by prefix ("files beginning "PFBBL"") and copy-then-rename
+  steps draft nothing and stay review gaps. A Copy's Destination is a folder, so a copy
+  under a new name has no instruction form.
+- "copy" drafts a Copy, not a Move that would remove the original, and a verb must
+  start a word, so "Remove a.tga" is not read as "move a.tga".
+- "w_lghtsbr_001.tga from the alt_texture folder" drafts `alt_texture\w_lghtsbr_001.tga`.
+- "DXN_BWa1 through DXN_BWa8.tpc" drafts `DXN_BWa*.tpc`, and a range with no extension
+  ("PFBI01 through PFBI04") is a gap. The pinned reading drafts `<<modDirectory>>\`, the
+  mod directory root, for both.
+- Download options: `and install both`, `only the`, `just the main`, `mod` and the
+  options in an "If wishing to ..." sentence are no longer drafted, "Download only the
+  Damaged version" offers `Damaged`, and "I recommend the Medium texture option for the
+  best balance ..." offers `Medium texture`.
+
+Patcher, Execute and DelDuplicate sources are tool keywords (`installer`,
+`DelDuplicateTGA-TPC`) and keep the pinned reading. Drafted steps still require review
+before installing. On the KOTOR 1 Full Build 31 of 197 components draft differently and
+on the KOTOR 2 source plan 29 of 151; neither has a one-letter or `the` folder left.
+These were compared component by component with the pinned output; no install was run.
+`tests/drafts.rs` and its C# reference still pin `draft::generate`, which this change
+leaves as it was.
 
 `fetch-downloads` now drafts prose Markdown on its working copy of the guide, as
 `selection`, `validate`, `install` and the desktop already did. Before, it loaded the
@@ -4684,7 +4913,7 @@ accept the reference's inert `--ignore-errors` flag; it does not relax install o
 validation safety gates. These changes passed independent source review.
 
 The [synthetic runner proof](tools/SYNTHETIC_FULL_BUILD.md) reads the pinned public
-`kolto-labs/mod-builds` K1/TSL `full.md` corpus, records parser/review gaps and
+`bodencrouch/mod-builds` K1/TSL `full.md` corpus, records parser/review gaps and
 projects supported action families onto original synthetic payloads. CLI and
 native GUI have separate manual workflows for Linux, Windows and macOS. Source
 corpus parsing, derived synthetic installs, and actual game/backend parity are
@@ -4902,11 +5131,11 @@ widescreen evidence in the selection-availability replay documentation.
 
 ## Repository-owned CI integration boundary
 
-The full-run workflow now owns its local cache/install/seed/P2P/tooling stages and binds the engine to the triggering source SHA. Every engine branch push requests quick syntax/configuration and workflow checks without acquisition or installation. Same-repository PRs request the full pipeline; fork PRs have separate credential-free tooling checks and cannot enter private installation stages. Ordinary trusted PRs use Full/cache-first; release-candidate PRs require Exhaustive/refresh. Manual dispatch defaults to Minimal/cache-first. The six synthetic CLI/GUI workflow entry points have been removed; real install routes remain in the full-run matrix. The separately owned mod-builds variant binds the triggering guide SHA and retains its own event policy. See [CI operation and proof limits](docs/ci-fullruns.md). Profile completeness validates the pinned full inventory and explicit selected/excluded/applicability partition, and rejects partial selected coverage or incomplete GUI phases; this is single-lane evidence, not cross-route/per-mod parity. Packaging proofs retain their existing limitations. Rust test and custom-harness execution remains frozen; no product feature or parity completion is claimed by the CI migration.
+The full-run workflow owns its build/install/comparison/tooling stages and binds the engine to the triggering source SHA. Every engine branch push requests quick syntax/configuration and workflow checks without acquisition or installation. Same-repository PRs request the full pipeline; fork PRs have separate credential-free tooling checks and cannot enter private installation stages. Ordinary trusted PRs use Minimal; release-candidate PRs require Exhaustive. Manual dispatch defaults to Minimal. The six synthetic CLI/GUI workflow entry points have been removed; real install routes remain in the full-run matrix. The separately owned mod-builds variant binds the triggering guide SHA and retains its own event policy. See [CI operation and proof limits](docs/ci-fullruns.md). Profile completeness validates the pinned full inventory and explicit selected/excluded/applicability partition, and rejects partial selected coverage or incomplete GUI phases; this is single-lane evidence, not cross-route/per-mod parity. Packaging proofs retain their existing limitations. Rust test and custom-harness execution remains frozen; no product feature or parity completion is claimed by the CI migration.
 
 ## Full-run diagnostics encryption
 
-Full-run evidence can use a native age X25519 public recipient (`DIAGNOSTICS_ENCRYPTION_RECIPIENT` Actions variable), with its private identity held offline. The legacy independent `DIAGNOSTICS_ENCRYPTION_KEY` secret remains supported with a minimum of 32 bytes. It must be separate from `CACHE_ENCRYPTION_KEY`, whose existing matching value is still needed for game/cache envelopes; the preferred public-recipient route requires no diagnostics private key in CI. Public-key encryption does not authenticate the producer: evidence consumers must verify GitHub artifact/run/commit provenance and the ciphertext receipt. Credential reduction does not establish full-guide installation or change required coverage gates.
+Full-run evidence can use a native age X25519 public recipient (`DIAGNOSTICS_ENCRYPTION_RECIPIENT` Actions variable), with its private identity held offline. The legacy independent `DIAGNOSTICS_ENCRYPTION_KEY` secret remains supported with a minimum of 32 bytes. It must be separate from `ARTIFACT_SEAL_KEY`; the preferred public-recipient route requires no diagnostics private key in CI. Public-key encryption does not authenticate the producer: evidence consumers must verify GitHub artifact/run/commit provenance and the ciphertext receipt. Credential reduction does not establish full-guide installation or change required coverage gates.
 
 ## Full-run input recovery and GUI coverage
 
@@ -5357,12 +5586,12 @@ The full installation matrix selects OdyPatcher, HoloPatcher and each mod's orig
 
 CI prints the actual ModSync commands and follows their stdout and stderr while they run. The desktop's `--stream-output` option includes complete installation events. Unix external process execution forwards child output to stderr while preserving structured CLI stdout. Public output is credential-redacted and prefixed against workflow-command injection. Complete raw logs are retained in encrypted diagnostics, with explicit resource limits reported as failures. Fresh patcher logs are also emitted when a process fails. Retained patcher output directories that may contain game files receive an additional envelope using the existing game-cache key before entering diagnostics.
 
-The comparison exporter verifies committed production Store boundaries and records every game file's hash, size and permissions after each component and at completion. Six successful installations are judged against the lane that runs each mod's own packaged patcher (`mod-packaged`), which is authoritative: per route, OdyPatcher and HoloPatcher are each compared with `mod-packaged`, and the `mod-packaged` GUI route with its CLI route. Between backends on the same route, trees are compared after preparation, after every component that runs a Patcher operation, and at completion; a component without a patcher runs identical engine code in every backend lane and is not compared on its own. The CLI-versus-GUI pair installs every component through different code, so it is compared after every component. Any difference fails the comparison gate and names the non-authoritative lane as incorrect, with its first differing boundary. Missing lanes, failed execution and invalid evidence fail the comparison gate. Same-run encrypted manifests use the existing game-cache key for comparison access, while complete diagnostics and private differences use the independent diagnostics recipient. Hosted six-way installation and comparison verification remains pending.
+The comparison exporter verifies committed production Store boundaries and records every game file's hash, size and permissions after each component and at completion. Every installation plan runs and requires this comparison, whether it installs one route (three lanes) or both (six lanes). A plan whose selected components run no Patcher operation fails the comparison as vacuous instead of passing. The installations are judged against the lane that runs each mod's own packaged patcher (`mod-packaged`), which is authoritative: per route, OdyPatcher and HoloPatcher are each compared with `mod-packaged`, and the `mod-packaged` GUI route with its CLI route. Between backends on the same route, trees are compared after preparation, after every component that runs a Patcher operation, and at completion; a component without a patcher runs identical engine code in every backend lane and is not compared on its own. The CLI-versus-GUI pair installs every component through different code, so it is compared after every component. Any difference fails the comparison gate and names the non-authoritative lane as incorrect, with its first differing boundary. Missing lanes, failed execution and invalid evidence fail the comparison gate. Same-run encrypted manifests use the existing game-cache key for comparison access, while complete diagnostics and private differences use the independent diagnostics recipient. Hosted six-way installation and comparison verification remains pending.
 
 Checkpoint ancestry validation streams full documents into a compact authenticated index. Selected documents are freshly checked against their complete digest, session identity and unchanged HEAD. Per-document bounds and all ancestry, definition-prefix, backend, finalization and lineage checks remain enforced. The aggregate validation budget supports full-guide histories above the former 256 MiB ceiling. The production `checkpoint export-history` command authenticates all finalized lineage boundaries and verifies each distinct content object once, then publishes a bounded file-backed index after checking unchanged session and HEAD identities. Comparison export uses this command instead of launching repeated whole-inventory verification. Actual full-guide coverage remains subject to the hosted installation gate.
 ### OdyPatcher source boundary and explicit executable selection
 
-OdyPatcher is maintained in `kolto-labs/OdyPatcher` at revision
+OdyPatcher is vendored in `vendor/odypatcher` from revision
 `9b9ee8d1d25e2e97c87df4521a13965ced1e0b3f`. The build links the reviewed
 production snapshot of that revision in `vendor/odypatcher`, whose source hashes
 are recorded in its `PROVENANCE.json`. ModSync owns the shared engine adapter, payload preparation and validation
@@ -5393,4 +5622,6 @@ invalid executable format, denied process trust, nonzero child exit and absent
 fresh install logs were rejected. Source payload hashes remained intact.
 HoloPatcher/KPatcher argument adapters were exercised with the compatible pinned
 OdyPatcher CLI. Commands, output excerpts and production-check results accompany
-[PR #108](https://github.com/kolto-labs/ModSync.rs/pull/108).
+the OdyPatcher integration review.
+
+Automation bridge shutdown interrupts idle reads and pending frame replies. TCP automation requires a session token from an exclusively created owner-only Windows descriptor; other non-Unix platforms fail closed. Protocol and activation admission wake the desktop immediately. The Python live Xvfb smoke checks Rust semantic snapshots and real egui scroll/click dispatch.

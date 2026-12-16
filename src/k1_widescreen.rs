@@ -11,7 +11,7 @@ use std::{
 };
 
 const DATA: &str = include_str!("k1_widescreen_profile.json");
-const DATA_SHA: &str = "5828e338a0f06e65f5ff9b0a019f64221d7090ad40d6362f397f5905609ad2e4";
+const DATA_SHA: &str = "b9117055dcbdb6306793cdfd3396f09028dd348a8956d865104ab04abda36431";
 pub(crate) const PROFILE_ID: &str = "k1-1920x1080-1024-interface-letterbox-off-movies-on-v1";
 const EXE_SIZE: u64 = 4042752;
 const BASELINE: &str = "34e6d971c034222a417995d8e1e8fdd9f8781795c9c289bd86c499a439f34c88";
@@ -222,7 +222,7 @@ pub(crate) fn admit(
     for owner in &profile.source_components {
         check(cancelled)?;
         let loaded =
-            Guide::parse_preserving_selection(&serde_json::to_string(&owner.raw)?, "json")?;
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(&owner.raw)?, "json")?;
         ensure!(
             loaded.components.len() == 1
                 && serde_json::to_value(&loaded.components[0])? == owner.canonical,
@@ -392,57 +392,189 @@ impl CandidateContract {
             "ByteProof":proof,"Outputs":outputs}),
         )
     }
-    /// Minimal, deliberately created INI only for the authenticated absent-file
-    /// profile. Some(empty) is still an existing input and must never be replaced.
-    fn ini_from_authenticated_absence(
+    /// Minimal, deliberately created INI for an absent file, or deterministic
+    /// widescreen patch ensuring 1920x1080 in both `[Graphics Options]` and
+    /// `[Display Options]` while preserving all other sections, keys, ordering,
+    /// and comments.
+    fn prepare_widescreen_ini(
         &self,
         baseline_ini: Option<&[u8]>,
         cancelled: &AtomicBool,
     ) -> Result<(Vec<u8>, Value)> {
         check(cancelled)?;
+        let Some(existing) = baseline_ini else {
+            let policy = &self.profile.ini_creation;
+            let expected = b"[Graphics Options]\r\nWidth=1920\r\nHeight=1080\r\n\r\n[Display Options]\r\nWidth=1920\r\nHeight=1080\r\n";
+            ensure!(
+                self.profile.profile == PROFILE_ID
+                    && policy.path == "swkotor.ini"
+                    && !policy.baseline_present
+                    && policy.baseline_engine_sha == "ca5520d829fdda55385f2c01974a23f83e71b032"
+                    && policy.policy == "create-only-on-explicit-None-reject-every-existing-input"
+                    && policy.encoding == "ASCII"
+                    && policy.line_endings == "CRLF"
+                    && !policy.game_launch_proven
+                    && policy.content.as_bytes() == expected
+                    && policy.bytes <= 1024,
+                "K1 fixed absent-INI source profile differs"
+            );
+            verify(
+                policy.content.as_bytes(),
+                policy.bytes,
+                &policy.sha256,
+                cancelled,
+            )?;
+            let proof = json!({"Path":policy.path,"InputState":"Absent","ExplicitOptionInput":"None",
+                "AuthenticatedBaselineEngineSha":policy.baseline_engine_sha,
+                "AbsenceEvidenceSha256":policy.absence_evidence_sha256,
+                "Operation":"DeliberateMinimalCreate","ExistingInputPolicy":"RejectEverySomeIncludingEmpty",
+                "OutputBytes":policy.bytes,"OutputSha256":policy.sha256,"Encoding":policy.encoding,
+                "LineEndings":policy.line_endings,"Sections":["Graphics Options","Display Options"],
+                "Width":1920,"Height":1080,"GameLaunchProven":false});
+            return Ok((policy.content.as_bytes().to_vec(), proof));
+        };
+
         ensure!(
-            baseline_ini.is_none(),
-            "K1 INI creation rejects every existing input"
+            existing.len() <= 1024 * 1024,
+            "K1 existing swkotor.ini exceeds 1 MiB bound"
         );
-        let policy = &self.profile.ini_creation;
-        let expected = b"[Graphics Options]\r\nWidth=1920\r\nHeight=1080\r\n\r\n[Display Options]\r\nWidth=1920\r\nHeight=1080\r\n";
         ensure!(
-            self.profile.profile == PROFILE_ID
-                && policy.path == "swkotor.ini"
-                && !policy.baseline_present
-                && policy.baseline_engine_sha == "ca5520d829fdda55385f2c01974a23f83e71b032"
-                && policy.policy == "create-only-on-explicit-None-reject-every-existing-input"
-                && policy.encoding == "ASCII"
-                && policy.line_endings == "CRLF"
-                && !policy.game_launch_proven
-                && policy.content.as_bytes() == expected
-                && policy.bytes <= 1024,
-            "K1 fixed absent-INI source profile differs"
+            !existing.contains(&0),
+            "K1 existing swkotor.ini contains NUL byte"
         );
-        verify(
-            policy.content.as_bytes(),
-            policy.bytes,
-            &policy.sha256,
-            cancelled,
-        )?;
-        let proof = json!({"Path":policy.path,"InputState":"Absent","ExplicitOptionInput":"None",
-            "AuthenticatedBaselineEngineSha":policy.baseline_engine_sha,
-            "AbsenceEvidenceSha256":policy.absence_evidence_sha256,
-            "Operation":"DeliberateMinimalCreate","ExistingInputPolicy":"RejectEverySomeIncludingEmpty",
-            "OutputBytes":policy.bytes,"OutputSha256":policy.sha256,"Encoding":policy.encoding,
-            "LineEndings":policy.line_endings,"Sections":["Graphics Options","Display Options"],
-            "Width":1920,"Height":1080,"GameLaunchProven":false});
-        Ok((policy.content.as_bytes().to_vec(), proof))
+        let text =
+            std::str::from_utf8(existing).context("K1 existing swkotor.ini is not valid UTF-8")?;
+        let input_sha = digest(existing, cancelled)?;
+        let nl = if existing.contains(&b'\r') || existing.is_empty() {
+            "\r\n"
+        } else {
+            "\n"
+        };
+
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum TargetSection {
+            Graphics,
+            Display,
+        }
+
+        fn flush_target_section(
+            lines: &mut Vec<String>,
+            current: &mut Option<TargetSection>,
+            width_seen: &mut bool,
+            height_seen: &mut bool,
+        ) {
+            if current.take().is_some() {
+                let mut insert_at = lines.len();
+                while insert_at > 0 && lines[insert_at - 1].trim().is_empty() {
+                    insert_at -= 1;
+                }
+                let mut missing = Vec::new();
+                if !*width_seen {
+                    missing.push("Width=1920".to_owned());
+                }
+                if !*height_seen {
+                    missing.push("Height=1080".to_owned());
+                }
+                if !missing.is_empty() {
+                    lines.splice(insert_at..insert_at, missing);
+                }
+            }
+            *width_seen = false;
+            *height_seen = false;
+        }
+
+        let mut lines: Vec<String> = Vec::new();
+        let mut current: Option<TargetSection> = None;
+        let mut width_seen = false;
+        let mut height_seen = false;
+        let mut graphics_seen = false;
+        let mut display_seen = false;
+
+        for (index, raw_line) in text.lines().enumerate() {
+            if index % 4096 == 0 {
+                check(cancelled)?;
+            }
+            let line = raw_line.trim_end_matches('\r');
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() >= 2 {
+                let section = trimmed[1..trimmed.len() - 1].trim();
+                flush_target_section(&mut lines, &mut current, &mut width_seen, &mut height_seen);
+                if section.eq_ignore_ascii_case("Graphics Options") {
+                    current = Some(TargetSection::Graphics);
+                    graphics_seen = true;
+                } else if section.eq_ignore_ascii_case("Display Options") {
+                    current = Some(TargetSection::Display);
+                    display_seen = true;
+                }
+                lines.push(line.to_owned());
+                continue;
+            }
+            if current.is_some()
+                && !trimmed.starts_with(';')
+                && !trimmed.starts_with('#')
+                && let Some((key, _)) = line.split_once('=')
+            {
+                let key = key.trim();
+                if key.eq_ignore_ascii_case("Width") {
+                    if !width_seen {
+                        lines.push("Width=1920".to_owned());
+                        width_seen = true;
+                    }
+                    continue;
+                }
+                if key.eq_ignore_ascii_case("Height") {
+                    if !height_seen {
+                        lines.push("Height=1080".to_owned());
+                        height_seen = true;
+                    }
+                    continue;
+                }
+            }
+            lines.push(line.to_owned());
+        }
+        flush_target_section(&mut lines, &mut current, &mut width_seen, &mut height_seen);
+
+        let mut append_missing_section = |name: &str| {
+            if lines.last().is_some_and(|line| !line.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{name}]"));
+            lines.push("Width=1920".to_owned());
+            lines.push("Height=1080".to_owned());
+        };
+        if !graphics_seen {
+            append_missing_section("Graphics Options");
+        }
+        if !display_seen {
+            append_missing_section("Display Options");
+        }
+
+        let mut out_text = lines.join(nl);
+        out_text.push_str(nl);
+        let out_bytes = out_text.into_bytes();
+        let output_sha = digest(&out_bytes, cancelled)?;
+        let proof = json!({
+            "Path": "swkotor.ini",
+            "InputState": "Existing",
+            "InputBytes": existing.len(),
+            "InputSha256": input_sha,
+            "Operation": "DeterministicWidescreenIniPatch",
+            "OutputBytes": out_bytes.len(),
+            "OutputSha256": output_sha,
+            "Sections": ["Graphics Options", "Display Options"],
+            "Width": 1920,
+            "Height": 1080
+        });
+        Ok((out_bytes, proof))
     }
     /// Protected original is a replacement precondition, never a patch input.
-    /// baseline_ini must explicitly attest absence; any existing bytes fail.
     pub(crate) fn hrmenus(
         &self,
         protected_baseline: &[u8],
         baseline_ini: Option<&[u8]>,
         cancelled: &AtomicBool,
     ) -> Result<CandidateOutput> {
-        let (ini, ini_proof) = self.ini_from_authenticated_absence(baseline_ini, cancelled)?;
+        let (ini, ini_proof) = self.prepare_widescreen_ini(baseline_ini, cancelled)?;
         verify(protected_baseline, 4395008, BASELINE, cancelled)?;
         let editable = self.member("editable", "KOTOR Editable Executable/swkotor.exe")?;
         let (uniws, uniws_proof) = transform(

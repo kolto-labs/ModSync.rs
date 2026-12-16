@@ -97,6 +97,7 @@ impl ConfigParser {
         let mut errors: Vec<(usize, String)> = Vec::new();
         // Index into `sections`, or `None` for DEFAULT / no section yet.
         let mut cursect: Option<Option<usize>> = None;
+        let mut skip_duplicate_section = false;
         let mut optname: Option<String> = None;
         let mut indent_level: usize = 0;
 
@@ -143,16 +144,29 @@ impl ConfigParser {
             if let Some(header) = section_header(value) {
                 if header == "DEFAULT" {
                     cursect = Some(None);
-                } else if let Some(index) = parser.sections.iter().position(|s| s.name == header) {
-                    cursect = Some(Some(index));
+                    skip_duplicate_section = false;
+                } else if parser
+                    .sections
+                    .iter()
+                    .any(|s| s.name.eq_ignore_ascii_case(header))
+                {
+                    // TSLPatcher / Win32 GetPrivateProfileString reads the first matching
+                    // section; ignore subsequent duplicate blocks so stale stubs cannot
+                    // overwrite keys in the first block.
+                    skip_duplicate_section = true;
                 } else {
                     parser.sections.push(Section {
                         name: header.to_string(),
                         options: Vec::new(),
                     });
                     cursect = Some(Some(parser.sections.len() - 1));
+                    skip_duplicate_section = false;
                 }
                 optname = None;
+                continue;
+            }
+
+            if skip_duplicate_section {
                 continue;
             }
 

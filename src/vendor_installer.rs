@@ -68,7 +68,7 @@ fn input_context(component: &Component) -> Result<Value> {
     // only this exact note in its raw or existing loader-normalized form, then
     // emit the loader form so independent JSON/TOML reloads remain identical.
     let canonical = serde_json::to_value(
-        crate::Guide::parse_preserving_selection(REVIEWED_INPUT, "json")?
+        crate::Guide::parse_preserving_selection_quiet(REVIEWED_INPUT, "json")?
             .components
             .into_iter()
             .next()
@@ -130,6 +130,23 @@ pub(crate) fn bind(
     check(cancelled)?;
     *component = bound;
     Ok(())
+}
+
+/// The reviewed guide component a vendor binding was made from, for definition
+/// comparisons only. It is admitted only while it still equals the reviewed
+/// context, and it is never proof that the installer ran: `before` replays that.
+pub(crate) fn declared_original_definition(component: &Component) -> Result<Option<Component>> {
+    let Some(binding) = component.metadata.get("VendorInstallerBinding") else {
+        return Ok(None);
+    };
+    let original: Component = serde_json::from_value(
+        binding
+            .get("InputComponent")
+            .cloned()
+            .context("Missing vendor input context")?,
+    )?;
+    input_context(&original)?;
+    Ok(Some(original))
 }
 
 pub(crate) fn replay(

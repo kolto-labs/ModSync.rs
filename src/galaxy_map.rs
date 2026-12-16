@@ -395,7 +395,7 @@ pub(crate) fn admit_vanilla(
         "Galaxy profile scope differs"
     );
     let original = serde_json::to_string(&profile.raw_input_component)?;
-    let loaded = Guide::parse_preserving_selection(&original, "json")?;
+    let loaded = Guide::parse_preserving_selection_quiet(&original, "json")?;
     ensure!(
         loaded.components.len() == 1
             && serde_json::to_value(&loaded.components[0])? == profile.canonical_input_component

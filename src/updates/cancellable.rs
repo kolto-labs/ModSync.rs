@@ -1,6 +1,8 @@
 //! Owned request futures: cancellation drops actual HTTP/body work, not just the
 //! receiver for an orphaned blocking request. Used from application workers.
-use super::{NEXUS_RETRY_AFTER_CAP, NexusClient, api_redirect_policy, redact_query};
+use super::{
+    NEXUS_RETRY_AFTER_CAP, NexusClient, api_redirect_policy, is_loopback_base, redact_query,
+};
 use anyhow::{Result, ensure};
 use serde_json::Value;
 use std::{
@@ -30,21 +32,28 @@ pub(super) fn get_url(
         .enable_all()
         .build()?;
     let result = runtime.block_on(async {
-        let transport = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .use_rustls_tls()
             .timeout(Duration::from_secs(60))
-            .redirect(api_redirect_policy(&client.base_url))
-            .build()?;
+            .redirect(api_redirect_policy(&client.base_url));
+        if is_loopback_base(&client.base_url) {
+            builder = builder.no_proxy();
+        }
+        let transport = builder.build()?;
         let operation = async {
             for attempt in 0..2 {
                 let mut request = transport
                     .get(url.clone())
                     .header("Application-Name", "ModSync")
-                    .header("Application-Version", "2.0.0a1")
+                    .header("Application-Version", env!("CARGO_PKG_VERSION"))
                     .header(reqwest::header::ACCEPT, "application/json")
                     .header(
                         reqwest::header::USER_AGENT,
-                        "ModSync/2.0.0a1 (https://github.com/arrenkaetris/ModSync.rs)",
+                        concat!(
+                            "ModSync/",
+                            env!("CARGO_PKG_VERSION"),
+                            " (https://github.com/bodencrouch/ModSync.rs)"
+                        ),
                     );
                 if let Some(key) = client
                     .api_key
