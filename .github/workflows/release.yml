@@ -81,6 +81,11 @@ jobs:
             echo "::error::Version must be three numbers such as 0.2.0, got '$VERSION'."
             exit 1
           fi
+          IFS=. read -r major minor patch <<< "$VERSION"
+          if (( major > 65535 || minor > 65535 || patch > 65535 )); then
+            echo "::error::Version components must be in 0..65535."
+            exit 1
+          fi
           TAG="v$VERSION"
           if [ "$PUBLISH" = true ]; then
             if gh release view "$TAG" >/dev/null 2>&1; then
@@ -185,10 +190,11 @@ jobs:
           root = pathlib.Path.cwd()
           out = pathlib.Path(os.environ['RUNNER_TEMP']) / ('modsync-package-' + os.environ['BUILD_TARGET'])
           out.mkdir(exist_ok=True)
-          receipt = {'schemaVersion': 1, 'sourceCommit': os.environ['SOURCE_SHA'], 'target': os.environ['BUILD_TARGET'], 'runnerOs': os.environ['RUNNER_OS'], 'runnerArchitecture': os.environ['RUNNER_ARCH'], 'runId': os.environ['GITHUB_RUN_ID'], 'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'], 'publication': False, 'nativeAcceptance': 'unverified', 'status': 'preparing'}
+          version = os.environ['PACKAGE_VERSION']
+          receipt = {'schemaVersion': 1, 'sourceCommit': os.environ['SOURCE_SHA'], 'target': os.environ['BUILD_TARGET'], 'version': version, 'runnerOs': os.environ['RUNNER_OS'], 'runnerArchitecture': os.environ['RUNNER_ARCH'], 'runId': os.environ['GITHUB_RUN_ID'], 'runAttempt': os.environ['GITHUB_RUN_ATTEMPT'], 'publication': False, 'nativeAcceptance': 'unverified', 'status': 'preparing'}
           try:
               build = out / 'produced'
-              command = [sys.executable, 'packaging/produce_build.py', '--commit', os.environ['SOURCE_SHA'], '--target', os.environ['BUILD_TARGET'], '--toolchain', '1.95.0', '--output-dir', str(build)]
+              command = [sys.executable, 'packaging/produce_build.py', '--commit', os.environ['SOURCE_SHA'], '--target', os.environ['BUILD_TARGET'], '--toolchain', '1.95.0', '--version', version, '--output-dir', str(build)]
               target_os = os.environ['TARGET_OS']
               icon = None
               icon_text = os.environ['WINDOWS_ICON'] if target_os == 'windows' else os.environ['MACOS_ICON'] if target_os == 'macos' else ''
@@ -209,12 +215,12 @@ jobs:
                   if not tools:
                       raise ValueError('Windows resource compiler is missing')
                   resource = out / 'resources.obj'
-                  subprocess.run([sys.executable, 'packaging/windows_resources.py', '--compiler', tools[-1], '--kind', 'msvc', '--target', os.environ['BUILD_TARGET'], '--icon', str(icon), '--version', os.environ['PACKAGE_VERSION'] + '.0', '--output', str(resource)], check=True)
+                  subprocess.run([sys.executable, 'packaging/windows_resources.py', '--compiler', tools[-1], '--kind', 'msvc', '--target', os.environ['BUILD_TARGET'], '--icon', str(icon), '--version', version + '.0', '--output', str(resource)], check=True)
                   command += ['--windows-resource-object', str(resource), '--windows-resource-receipt', str(resource) + '.json']
               receipt['producingCommand'] = command
               subprocess.run(command, check=True)
               receipt['status'] = 'built'
-              package = [sys.executable, 'packaging/build_package.py', '--target', os.environ['BUILD_TARGET'], '--commit', os.environ['SOURCE_SHA'], '--version', os.environ['PACKAGE_VERSION'], '--binary', str(build / ('modsync.exe' if target_os == 'windows' else 'modsync')), '--build-receipt', str(build / 'build-receipt.json'), '--output-dir', str(out / 'packages')]
+              package = [sys.executable, 'packaging/build_package.py', '--target', os.environ['BUILD_TARGET'], '--commit', os.environ['SOURCE_SHA'], '--version', version, '--binary', str(build / ('modsync.exe' if target_os == 'windows' else 'modsync')), '--build-receipt', str(build / 'build-receipt.json'), '--output-dir', str(out / 'packages')]
               if target_os in ('windows', 'macos'):
                   if icon is None:
                       raise ValueError('Package blocked: reviewed native icon is missing')
@@ -242,8 +248,13 @@ jobs:
           if len(packages) != 1:
               raise SystemExit(f'Expected one package, found {[p.name for p in packages]}')
           name = 'modsync.exe' if os.environ['TARGET_OS'] == 'windows' else 'modsync'
-          expected = json.loads((out / 'produced' / 'build-receipt.json').read_text())['binaries']['modsync']
+          version = os.environ['PACKAGE_VERSION']
+          build = json.loads((out / 'produced' / 'build-receipt.json').read_text())
+          expected_hash = build['binaries']['modsync']
+          expected_version = f'modsync {version}'
           lane = json.loads((out / 'lane.json').read_text())
+          if build['version'] != version or lane['version'] != version:
+              raise SystemExit('Build or lane receipt version differs from the requested release version')
           with tempfile.TemporaryDirectory() as temp:
               root = pathlib.Path(temp)
               if packages[0].name.endswith('.zip'):
@@ -256,16 +267,17 @@ jobs:
               if len(found) != 1:
                   raise SystemExit(f'Expected one {name} in the package, found {len(found)}')
               binary = found[0]
-              if hashlib.sha256(binary.read_bytes()).hexdigest() != expected:
+              if hashlib.sha256(binary.read_bytes()).hexdigest() != expected_hash:
                   raise SystemExit('Packaged binary differs from the build receipt')
               binary.chmod(0o755)
               result = subprocess.run([str(binary), '--version'], capture_output=True, text=True, timeout=120)
               print(result.stdout + result.stderr)
-              if result.returncode != 0 or not result.stdout.startswith('modsync '):
-                  raise SystemExit(f'Packaged binary failed to start (exit {result.returncode})')
-          lane['smokeTest'] = {'command': '--version', 'output': result.stdout.strip(), 'binary': binary.relative_to(root).as_posix()}
-          lane['status'] = 'packaged-smoke-tested'
+          passed = result.returncode == 0 and result.stdout == expected_version + '\n'
+          lane['smokeTest'] = {'command': '--version', 'expected': expected_version, 'output': result.stdout.rstrip('\n'), 'exitCode': result.returncode, 'binary': binary.relative_to(root).as_posix()}
+          lane['status'] = 'packaged-smoke-tested' if passed else 'packaged-smoke-failed'
           (out / 'lane.json').write_text(json.dumps(lane, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+          if not passed:
+              raise SystemExit(f'Expected {expected_version!r}, got {result.stdout!r} (exit {result.returncode})')
       - name: Retain source-bound receipts and artifacts, including failed lanes
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6, node24

@@ -501,7 +501,7 @@ impl Store {
             ancestor_shells,
             file_count,
             total_bytes,
-            creator: concat!("ModSync.rs/", env!("CARGO_PKG_VERSION")).into(),
+            creator: concat!("ModSync.rs/", env!("MODSYNC_VERSION")).into(),
             origin: super::persistence::writer_origin()?.into(),
         };
         publish_json(

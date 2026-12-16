@@ -1480,7 +1480,7 @@ fn fetch_list(url: &str, cache_name: &str, cache_dir: Option<&Path>) -> Result<S
                 let client = reqwest::blocking::Client::builder()
                     .use_rustls_tls()
                     .no_proxy()
-                    .user_agent(concat!("ModSync/", env!("CARGO_PKG_VERSION")))
+                    .user_agent(concat!("ModSync/", env!("MODSYNC_VERSION")))
                     .timeout(Duration::from_secs(8))
                     .build()?;
                 let response = client.get(parsed).send()?.error_for_status()?;
