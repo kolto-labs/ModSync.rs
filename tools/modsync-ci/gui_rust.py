@@ -610,7 +610,12 @@ def patcher_arguments(args):
         if not (path.is_file() or (path.is_dir() and (path / "PyKotor/Tools/HoloPatcher/src/holopatcher/__main__.py").is_file())):
             raise Blocked("patcher_executable_missing")
         result += ["--patcher", str(path)]
-    if backend in ("holo-patcher", "mod-packaged") and not execute_runner_arguments(args):
+    # A native HoloPatcher source bundle runs directly. Reviewed original-package
+    # instructions still require the runner in the engine.
+    needs_runner = backend == "mod-packaged" or (
+        backend == "holo-patcher" and path.is_file()
+    )
+    if needs_runner and not execute_runner_arguments(args):
         raise Blocked("external_backend_requires_execute_runner")
     return result
 

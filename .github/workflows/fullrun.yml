@@ -56,9 +56,6 @@ jobs:
         game: ${{ fromJSON(inputs.game == 'k1' && '["k1"]' || inputs.game == 'k2' && '["k2"]' || '["k1","k2"]') }}
         patcher: [ody-patcher, holo-patcher]
         mode: [cli, gui]
-        exclude:
-          - mode: gui
-            patcher: holo-patcher
     env:
       GAME: ${{ matrix.game }}
       MODE: ${{ matrix.mode }}
@@ -71,7 +68,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          key: fullrun-template
+          key: fullrun-template-${{ matrix.mode }}
       - name: Install the pinned Odyssey template generator
         run: |
           cargo install --git https://github.com/kolto-labs/kotor-mcp \
@@ -95,7 +92,7 @@ jobs:
         if: matrix.patcher == 'holo-patcher'
         run: |
           python3 -m pip install --disable-pip-version-check --no-cache-dir -q \
-            ply==3.11 charset-normalizer==3.5.2 defusedxml==0.7.1
+            loggerplus==0.1.3 ply==3.11 charset-normalizer==3.5.2 defusedxml==0.7.1
           python3 tools/modsync-ci/bootstrap_holopatcher.py \
             --directory "$RUNNER_TEMP/holopatcher-resources" \
             --logs "$RUNNER_TEMP/holopatcher-bootstrap"
@@ -139,7 +136,11 @@ jobs:
           from pathlib import Path
 
           root = Path(os.environ["RUNNER_TEMP"]) / "template-receipts"
-          lanes = (("cli", "ody-patcher"), ("cli", "holo-patcher"), ("gui", "ody-patcher"))
+          lanes = {
+              (mode, backend)
+              for mode in ("cli", "gui")
+              for backend in ("ody-patcher", "holo-patcher")
+          }
           both = ("k1", "k2")
           selected = os.environ["GAME"]
           games = both if selected == "both" else (selected,)
@@ -148,7 +149,8 @@ jobs:
           for path in sorted(root.glob("*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if key in receipts or receipt["status"] != "installed":
+              if (key in receipts or receipt["status"] != "installed"
+                      or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
           if receipts.keys() != expected:
