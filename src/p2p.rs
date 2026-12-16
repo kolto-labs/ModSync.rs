@@ -1285,18 +1285,13 @@ impl ProxyPool {
         if targets.is_empty() {
             return None;
         }
+        let listed = std::iter::once_with(|| self.listed().iter().copied()).flatten();
+        let mut candidates = self.explicit.iter().copied().chain(listed);
         let mut tried = 0;
-        if cancelled.load(Ordering::Relaxed) {
-            return None;
-        }
-        let explicit = self.explicit.clone();
-        for proxy in explicit.into_iter().chain(self.listed().iter().copied()) {
-            if cancelled.load(Ordering::Relaxed) {
-                return None;
-            }
-            if tried >= self.max_attempts {
+        while tried < self.max_attempts && !cancelled.load(Ordering::Relaxed) {
+            let Some(proxy) = candidates.next() else {
                 break;
-            }
+            };
             if self.is_bad(proxy) {
                 continue;
             }
@@ -4701,6 +4696,13 @@ const SOCKS5_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
 // One per download worker: a cold start can stall that many slow swarms at once.
 const STALLS_BEFORE_COOLDOWN: u32 = 16;
 
+fn configured_socks5_list() -> Option<String> {
+    std::env::var("MODSYNC_SOCKS5_LIST_URL")
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+}
+
 fn env_timeout_secs(name: &str, default_secs: u64) -> Duration {
     let secs = std::env::var(name)
         .ok()
@@ -4755,6 +4757,7 @@ impl TransportHealthStore {
     }
 
     pub fn plan_tiers(&self, is_encrypted: bool) -> Vec<TransportTier> {
+        let allow_socks5 = configured_socks5_list().is_some();
         let explicit_override = std::env::var("MODSYNC_P2P_TRANSPORT").ok().and_then(|raw| {
             let trimmed = raw.trim();
             if trimmed.is_empty()
@@ -4781,7 +4784,8 @@ impl TransportHealthStore {
             .into_iter()
             .filter(|tier| match tier {
                 TransportTier::I2p => true,
-                TransportTier::Socks5 | TransportTier::ClearnetOutbound => is_encrypted,
+                TransportTier::ClearnetOutbound => is_encrypted,
+                TransportTier::Socks5 => is_encrypted && allow_socks5,
             })
             .collect();
         if eligible.is_empty() {
@@ -5283,14 +5287,8 @@ impl CascadePeerSession {
         if targets.is_empty() {
             return Err(PeerUnavailable::NoPeerSource.into());
         }
-        let list_url = std::env::var("MODSYNC_SOCKS5_LIST_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
-        let saved_proxies = self.health.last_good_proxies();
-        if list_url.is_none() && saved_proxies.is_empty() {
-            return Err(PeerUnavailable::NoWorkingProxy.into());
-        }
-        let mut pool = ProxyPool::new(saved_proxies, list_url, self.cache_dir.clone());
+        let list_url = configured_socks5_list().ok_or(PeerUnavailable::NoWorkingProxy)?;
+        let mut pool = ProxyPool::new(Vec::new(), Some(list_url), self.cache_dir.clone());
         pool.max_attempts = 4;
         pool.connect_timeout = Duration::from_secs(3);
 

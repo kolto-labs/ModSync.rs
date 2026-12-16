@@ -17,6 +17,14 @@ The `full` and `install` operations run the pinned retail guides, including
 their exact-executable checks, GUI and mod-packaged routes. Those guides
 require a matching retail installation for the executable-specific steps.
 
+## Configured SOCKS5 fallback
+
+Automatic acquisition considers the SOCKS5 fallback only when an operator
+configures its list URL. Stored transport history cannot authorize contacting
+proxy endpoints. An explicitly configured proxy pool checks its named endpoints
+before loading its fallback list. An available endpoint or an exhausted attempt
+budget ends selection.
+
 ## Acquisition identity and sharing fixes — 2026-12-08
 
 Metadata discovery uses only the selected transport's trackers. Nexus file/version
