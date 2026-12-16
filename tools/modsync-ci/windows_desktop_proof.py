@@ -38,8 +38,8 @@ def source(root, expected):
     return head
 
 
-def powershell(script, env=None, timeout=20):
-    run = subprocess.run(["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive",
+def powershell(script, env=None, timeout=20, executable="powershell.exe"):
+    run = subprocess.run([executable, "-NoLogo", "-NoProfile", "-NonInteractive",
                           "-Command", "$ErrorActionPreference='Stop';\n" + script],
                          env=dict(os.environ, **(env or {})), capture_output=True,
                          text=True, timeout=timeout)
@@ -210,7 +210,7 @@ foreach ($path in @($env:PROOF_SETTINGS, (Join-Path $env:PROOF_SETTINGS 'setting
   $owners += @{path=$path; owner=$owner}
 }
 @{token_user=$sid.Value; paths=$owners} | ConvertTo-Json -Depth 4 -Compress
-""", {"PROOF_SETTINGS": str(settings)}))
+""", {"PROOF_SETTINGS": str(settings)}, executable="pwsh"))
     env = dict(os.environ, HOME=str(private / "home"), USERPROFILE=str(private / "home"),
                APPDATA=str(private / "appdata"), LOCALAPPDATA=str(private / "localappdata"),
                TEMP=str(private / "temp"), TMP=str(private / "temp"))
