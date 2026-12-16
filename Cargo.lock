@@ -3295,6 +3295,20 @@ version = "0.1.0"
 source = "git+https://github.com/holowan-biolabs/kotor-formats?tag=v0.1.0#d4ed9a8cbeb9281b33319248d12c4b97b8eebd87"
 
 [[package]]
+name = "ksni"
+version = "0.3.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5b29c089f14ce24c5b25d9bdcb265413b5e0c3df0871823e0d96bd83bc52a24"
+dependencies = [
+ "futures-util",
+ "once_cell",
+ "pastey",
+ "serde",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3874,6 +3888,7 @@ dependencies = [
  "futures",
  "glob",
  "icu_normalizer",
+ "ksni",
  "libc",
  "libloading",
  "librqbit",
@@ -3884,6 +3899,7 @@ dependencies = [
  "pulldown-cmark",
  "quick-xml",
  "rand 0.10.2",
+ "raw-window-handle",
  "regex",
  "reqwest 0.12.28",
  "rfd",
@@ -3906,7 +3922,9 @@ dependencies = [
  "uuid",
  "walkdir",
  "windows-sys 0.61.2",
+ "x11rb",
  "yosemite",
+ "zbus",
  "zip",
 ]
 
@@ -4610,6 +4628,12 @@ dependencies = [
  "smallvec",
  "windows-link 0.2.1",
 ]
+
+[[package]]
+name = "pastey"
+version = "0.2.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pbkdf2"
@@ -6326,6 +6350,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -7776,6 +7801,7 @@ dependencies = [
  "rustix 1.1.4",
  "serde",
  "serde_repr",
+ "tokio",
  "tracing",
  "uds_windows",
  "uuid",

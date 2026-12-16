@@ -21,6 +21,7 @@ pub(super) struct State {
     drop_previous_focus: Option<egui::Id>,
     pub status: String,
     raw: String,
+    pub raw_edited: bool,
     generated_guid: String,
     format: usize,
     candidate: Option<Guide>,
@@ -348,6 +349,7 @@ impl App {
             }
             Ok(Output::Raw(text)) => {
                 self.shell.raw = text;
+                self.shell.raw_edited = false;
                 self.shell.context = finished.context;
                 self.shell.candidate = None;
                 self.shell.status = "Raw document rendered from the captured guide.".into();
@@ -546,6 +548,7 @@ impl App {
                                     )
                                     .changed()
                                 {
+                                    self.shell.raw_edited = true;
                                     self.shell.candidate = None;
                                 }
                             });
