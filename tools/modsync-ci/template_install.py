@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 
@@ -103,6 +104,84 @@ def camera_table(kq: Path, game: Path) -> list[dict]:
     return resource["content"]
 
 
+def run_logged(command: list, log: Path) -> str:
+    with log.open("x", encoding="utf-8") as stream:
+        result = subprocess.run(
+            command, stdout=stream, stderr=subprocess.STDOUT, check=False
+        )
+    transcript = log.read_text(encoding="utf-8", errors="replace")
+    if result.returncode:
+        raise RuntimeError(
+            f"{Path(command[0]).name} exited {result.returncode}\n{transcript[-3500:]}"
+        )
+    return transcript
+
+
+def install_cli(args, work, game, guide, archive, log):
+    (work / "settings").mkdir(mode=0o700)
+    (work / "scratch").mkdir(mode=0o700)
+    command = [
+        args.modsync,
+        "install",
+        "--input",
+        guide,
+        "--game-dir",
+        game,
+        "--source-dir",
+        archive.parent,
+        "--settings-dir",
+        work / "settings",
+        "--scratch-dir",
+        work / "scratch",
+        "--component-checkpoints",
+        "--patcher-engine",
+        args.patcher_engine,
+        "--non-interactive",
+    ]
+    if args.patcher is not None:
+        command += ["--patcher", args.patcher, "--allow-processes"]
+    return run_logged(command, log)
+
+
+def install_gui(args, work, game, guide, archive, log):
+    toml_guide = work / "guide.toml"
+    run_logged([args.modsync, "convert", guide, toml_guide], work / "convert.log")
+    report = work / "gui-report.json"
+    run_logged(
+        [
+            sys.executable,
+            Path(__file__).with_name("gui_rust.py"),
+            "--binary",
+            args.modsync,
+            "--input",
+            toml_guide,
+            "--game-dir",
+            game,
+            "--archives",
+            archive.parent,
+            "--work-dir",
+            work / "gui",
+            "--report",
+            report,
+            "--complete-guide",
+            "--timeout",
+            "180",
+            "--patcher-engine",
+            args.patcher_engine,
+        ],
+        log,
+    )
+    result = json.loads(report.read_text(encoding="utf-8"))
+    if (
+        result["status"] != "installed"
+        or not result["ui_completed"]
+        or not result["complete_guide"]
+    ):
+        raise ValueError(f"desktop guide did not finish. See {report}")
+    desktop = Path(result["evidence_directory"]) / "desktop.log"
+    return desktop, result["receipt_sha256"]
+
+
 def install(args: argparse.Namespace) -> None:
     work = args.work_dir.resolve()
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -129,38 +208,13 @@ def install(args: argparse.Namespace) -> None:
     before_hash = manifest["override/" + TABLE]
     expected = [dict(row, distance="7") if row is target else row for row in before]
     guide, archive = make_mod(work)
-    (work / "settings").mkdir(mode=0o700)
-    (work / "scratch").mkdir(mode=0o700)
-    command = [
-        args.modsync,
-        "install",
-        "--input",
-        guide,
-        "--game-dir",
-        game,
-        "--source-dir",
-        archive.parent,
-        "--settings-dir",
-        work / "settings",
-        "--scratch-dir",
-        work / "scratch",
-        "--component-checkpoints",
-        "--patcher-engine",
-        args.patcher_engine,
-        "--non-interactive",
-    ]
-    if args.patcher is not None:
-        command += ["--patcher", args.patcher, "--allow-processes"]
     log = work / "install.log"
-    with log.open("x", encoding="utf-8") as stream:
-        result = subprocess.run(
-            command, stdout=stream, stderr=subprocess.STDOUT, check=False
-        )
-    transcript = log.read_text(encoding="utf-8", errors="replace")
-    if result.returncode:
-        raise RuntimeError(
-            f"modsync install exited {result.returncode}\n{transcript[-3500:]}"
-        )
+    desktop_receipt = None
+    if args.mode == "gui":
+        log, desktop_receipt = install_gui(args, work, game, guide, archive, log)
+        transcript = log.read_text(encoding="utf-8", errors="replace")
+    else:
+        transcript = install_cli(args, work, game, guide, archive, log)
     if "Patcher install log " not in transcript:
         raise ValueError(f"no completed Patcher instruction in {log}")
     if args.patcher_engine == "ody-patcher":
@@ -182,7 +236,8 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("unexpected file changes outside the single camera resource")
     save_json(work / "installed-manifest.json", installed)
     receipt = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
         "status": "installed",
@@ -202,6 +257,8 @@ def install(args: argparse.Namespace) -> None:
         "before_sha256": before_hash,
         "after_sha256": after_hash,
     }
+    if desktop_receipt is not None:
+        receipt["desktop_completion_receipt_sha256"] = desktop_receipt
     save_json(work / "receipt.json", receipt)
     print(json.dumps(receipt, sort_keys=True))
 
@@ -211,6 +268,7 @@ def main() -> None:
     parser.add_argument("--kq", required=True, type=Path)
     parser.add_argument("--modsync", required=True, type=Path)
     parser.add_argument("--game", required=True, choices=("k1", "k2"))
+    parser.add_argument("--mode", choices=("cli", "gui"), default="cli")
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
@@ -219,6 +277,8 @@ def main() -> None:
     args = parser.parse_args()
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
         parser.error("--patcher must be supplied exactly for the holo-patcher backend")
+    if args.mode == "gui" and args.patcher_engine != "ody-patcher":
+        parser.error("the GUI template lane requires the built-in OdyPatcher")
     args.kq = args.kq.resolve(strict=True)
     args.modsync = args.modsync.resolve(strict=True)
     if args.patcher is not None:
