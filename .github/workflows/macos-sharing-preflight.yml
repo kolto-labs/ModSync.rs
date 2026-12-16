@@ -19,8 +19,25 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
-          mkdir "$RUNNER_TEMP/macos-desktop-preflight"
-          swift tools/modsync-ci/macos_sharing_preflight.swift "$RUNNER_TEMP/macos-desktop-preflight"
+          proof="$RUNNER_TEMP/macos-desktop-preflight"
+          bundle="$RUNNER_TEMP/ModSync Desktop Preflight.app"
+          mkdir -p "$proof" "$bundle/Contents/MacOS"
+          cat > "$bundle/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>org.koltolabs.modsync.desktop-preflight</string>
+            <key>CFBundleExecutable</key><string>desktop-preflight</string>
+            <key>CFBundleName</key><string>ModSync Desktop Preflight</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          plutil -lint "$bundle/Contents/Info.plist"
+          swiftc tools/modsync-ci/macos_sharing_preflight.swift -o "$bundle/Contents/MacOS/desktop-preflight"
+          open -n -W --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" --args "$proof" "$GITHUB_SHA"
+          cat "$proof/preflight.json"
+          jq -e '.status == "interactive-preflight-passed"' "$proof/preflight.json"
       - name: Retain the preflight receipt
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

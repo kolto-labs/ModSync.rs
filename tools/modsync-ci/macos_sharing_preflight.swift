@@ -14,7 +14,7 @@ var observations: [String] = []
 func finish(_ clicked: Bool) -> Never {
     let admitted = onConsole && accessibility && nativeInput && screenCapture && clicked
     let receipt: [String: Any] = [
-        "sourceCommit": ProcessInfo.processInfo.environment["GITHUB_SHA"] ?? "unknown",
+        "sourceCommit": CommandLine.arguments.dropFirst(2).first ?? "unknown",
         "os": ProcessInfo.processInfo.operatingSystemVersionString,
         "onConsole": onConsole,
         "accessibilityAllowed": accessibility,
