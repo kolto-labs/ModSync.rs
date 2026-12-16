@@ -1,5 +1,11 @@
 # Compatibility and proof boundaries
 
+A component that extracts an archive can also Copy or Move an exact top-level
+loose file. Give that file its own resource entry, enable its filename under
+`Files`, and set `ContentHashSHA256` to its digest. Installation checks the
+on-disk file against the digest during archive source validation. Archive names
+and executables retain their existing validation paths.
+
 ## Acquisition identity and sharing fixes — 2026-12-08
 
 Metadata discovery uses only the selected transport's trackers. Nexus file/version
