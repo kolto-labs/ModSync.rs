@@ -908,7 +908,7 @@ struct InstallArgs {
     /// Trust this guide to run programs with your user permissions.
     #[arg(long)]
     allow_processes: bool,
-    /// External executable for Patcher instructions (overrides the linked OdyPatcher default).
+    /// Operator-selected executable for Patcher instructions only (overrides the linked default).
     #[arg(
         long,
         visible_alias = "kpatcher-path",
@@ -4007,6 +4007,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                 );
                 settings.allow_processes = args.allow_processes;
                 settings.execute_runner = args.execute_runner.build()?;
+                settings.operator_patcher = install && args.patcher.is_some();
                 settings.patcher = args.patcher.or_else(|| {
                     patcher_preferences
                         .filter(|preferences| preferences.engine == patcher_engine)

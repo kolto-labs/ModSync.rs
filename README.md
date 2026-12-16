@@ -95,14 +95,23 @@ To select an external OdyPatcher executable explicitly, run
 
 ```sh
 modsync install --input guide.toml --game-dir /path/to/game --source-dir /path/to/mods \
-  --patcher-engine ody-patcher --patcher /path/to/odypatcher --allow-processes
+  --patcher-engine ody-patcher --patcher /path/to/odypatcher
 ```
 
 Use `--patcher-engine holo-patcher` or `--patcher-engine k-patcher` for those
 backends. `--patcher` takes precedence over the executable saved for the selected
 backend. Invalid configured paths fail with the path and cause in the error.
-External execution requires `--allow-processes`. The linked library runs within
-ModSync and needs no external-process permission.
+An executable supplied directly to `install --patcher` must be outside the
+game, mod and recovery trees. The flag authorizes that executable for
+`Patcher` steps. Guide-authored `Execute` and `Run`, mod-packaged installers,
+and executables discovered or loaded from saved settings require
+`--allow-processes`. The linked library runs within ModSync.
+
+For an explicitly supplied HoloPatcher executable, the CLI retains a bounded
+process receipt in the recovery directory beside the game. A fresh
+`installlog.rtf` or `installlog.txt` takes precedence. If neither file exists,
+HoloPatcher's stdout can supply the install log when it reports a successful
+installation.
 
 The production CI workflow is configured to compile and lint the library and CLI
 with both feature configurations. `--no-default-features` disables the desktop feature.
