@@ -1,5 +1,16 @@
 # Compatibility and proof boundaries
 
+## Native Windows scratch cleanup qualification
+
+The separate manual [Windows scratch qualification](docs/parity/windows-scratch-qualification.md)
+workflow builds the exact production headless CLI with debug-only guard events.
+Its native probe holds the real torrent scratch payload without delete sharing,
+releases it on the actual guard retry, and requires successful guard removal and
+the correct downloaded archive hash under enforced peer-network isolation.
+This slice is implemented but has not been executed on Windows. Native acceptance
+and packaged release-profile cleanup remain unverified; public Release packaging
+does not gain an acceptance claim from this workflow.
+
 ## Original Odyssey template installs
 
 Same-repository pull requests and the default manual `template` operation

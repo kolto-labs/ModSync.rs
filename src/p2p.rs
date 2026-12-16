@@ -4156,7 +4156,13 @@ impl Drop for TempDirGuard<'_> {
         let mut attempt = 0;
         loop {
             match std::fs::remove_dir_all(self.0) {
-                Ok(()) => return,
+                Ok(()) => {
+                    #[cfg(all(windows, debug_assertions))]
+                    if attempt > 0 {
+                        eprintln!("modsync-scratch-cleanup removed_after_retry attempts={attempt}");
+                    }
+                    return;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
                 // Windows scanners can briefly hold completed download files open.
                 Err(error)
@@ -4164,6 +4170,12 @@ impl Drop for TempDirGuard<'_> {
                         && attempt < 4
                         && matches!(error.raw_os_error(), Some(5 | 32)) =>
                 {
+                    #[cfg(all(windows, debug_assertions))]
+                    eprintln!(
+                        "modsync-scratch-cleanup retry attempt={} os_error={}",
+                        attempt + 1,
+                        error.raw_os_error().unwrap_or_default()
+                    );
                     std::thread::sleep(Duration::from_millis(50 << attempt));
                     attempt += 1;
                 }

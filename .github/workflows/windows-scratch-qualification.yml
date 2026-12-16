@@ -1,0 +1,73 @@
+name: Native Windows scratch cleanup qualification
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact current workflow commit (40 lowercase hex characters)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: windows-scratch-qualification-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  native-cleanup:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    env:
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      CARGO_TERM_COLOR: never
+    steps:
+      - name: Admit exact workflow source
+        shell: pwsh
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:SOURCE_SHA -cne $env:GITHUB_SHA -or $env:WORKFLOW_SHA -cne $env:GITHUB_SHA) {
+            throw 'Qualification must use the exact dispatched workflow source'
+          }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Record pending acceptance and install toolchain
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path qualification | Out-Null
+          @{sourceCommit=$env:SOURCE_SHA; nativeAcceptance='unverified'; publication=$false; runId=$env:GITHUB_RUN_ID; runAttempt=$env:GITHUB_RUN_ATTEMPT; runnerOs=$env:RUNNER_OS; runnerArchitecture=$env:RUNNER_ARCH} | ConvertTo-Json | Set-Content qualification/lane.json
+          if ((git rev-parse HEAD) -cne $env:SOURCE_SHA) { throw 'Checkout mismatch' }
+          rustup toolchain install 1.95.0 --profile minimal --component clippy,rustfmt
+          if ($LASTEXITCODE) { throw 'Toolchain installation failed' }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: native-windows-scratch-cli
+          cache-on-failure: true
+      - name: Check and build exact production CLI with debug events
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo +1.95.0 fmt --all -- --check
+          if ($LASTEXITCODE) { throw 'Formatting failed' }
+          cargo +1.95.0 clippy --locked --no-default-features --lib --bin modsync -j2 -- -D warnings
+          if ($LASTEXITCODE) { throw 'CLI Clippy failed' }
+          cargo +1.95.0 build --locked --no-default-features --lib --bin modsync -j2
+          if ($LASTEXITCODE) { throw 'CLI build failed' }
+          git diff --exit-code
+          if ($LASTEXITCODE) { throw 'Build mutated tracked source' }
+          rustc +1.95.0 -Vv | Set-Content qualification/toolchain.txt
+          'cargo +1.95.0 build --locked --no-default-features --lib --bin modsync -j2' | Set-Content qualification/build-command.txt
+          Get-FileHash Cargo.lock,src/p2p.rs,tools/modsync-ci/windows_scratch_cleanup.py,tools/modsync-ci/shared_source_gate.py,target/debug/modsync.exe -Algorithm SHA256 | ConvertTo-Json | Set-Content qualification/inputs.json
+      - name: Exercise native deny-delete handle against actual fetch-downloads guard
+        shell: pwsh
+        run: |
+          python tools/modsync-ci/windows_scratch_cleanup.py --binary target/debug/modsync.exe --receipt-dir qualification --source-sha $env:SOURCE_SHA
+          if ($LASTEXITCODE) { throw 'Native scratch cleanup acceptance failed' }
+      - name: Retain qualification receipts without publishing a release
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-windows-scratch-${{ github.sha }}-${{ github.run_attempt }}
+          path: qualification/
+          if-no-files-found: error
+          retention-days: 14
