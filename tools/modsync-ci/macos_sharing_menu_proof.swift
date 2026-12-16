@@ -1,5 +1,6 @@
 import ApplicationServices
 import AppKit
+import Darwin
 import Foundation
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -30,7 +31,9 @@ func descendants(_ element: AXUIElement, depth: Int) -> [AXUIElement] {
 func waitFor<T>(_ reason: String, _ read: () -> T?) throws -> T {
     for _ in 0..<60 {
         if let value = read() { return value }
-        Thread.sleep(forTimeInterval: 0.25)
+        let deadline = Date(timeIntervalSinceNow: 0.25)
+        RunLoop.current.run(until: deadline)
+        Thread.sleep(forTimeInterval: max(0, deadline.timeIntervalSinceNow))
     }
     throw Failure.timeout(reason)
 }
@@ -97,7 +100,7 @@ func run() throws {
     _ = try waitFor("Pause item") { menuItem("Pause sharing") }
     _ = try waitFor("Resume item") { menuItem("Resume sharing") }
     _ = try waitFor("Quit item") { menuItem("Quit ModSync") }
-    print("Verified all five rows in the native sharing menu")
+    print("Verified Open, Pause, Resume and Quit in the native sharing menu")
     try click(open)
     let _: Bool = try waitFor("same window restored") {
         (attribute(window, kAXMinimizedAttribute) as? Bool) == false ? true : nil
@@ -107,7 +110,10 @@ func run() throws {
     try click(again)
     let quit = try waitFor("Quit ModSync item") { menuItem("Quit ModSync") }
     try click(quit)
-    let _: Bool = try waitFor("idle ModSync exit") { target.isTerminated ? true : nil }
+    let _: Bool = try waitFor("idle ModSync exit") {
+        if target.isTerminated { return true }
+        return Darwin.kill(target.processIdentifier, 0) == -1 && errno == ESRCH ? true : nil
+    }
     print("Quit the idle desktop app from the sharing menu")
 }
 do {

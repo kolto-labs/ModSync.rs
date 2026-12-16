@@ -32,6 +32,7 @@ jobs:
         with:
           workspaces: app
           key: macos-sharing-menu
+          cache-on-failure: true
       - name: Build the verified source
         working-directory: app
         run: cargo +1.95.0 build --locked --lib --bin modsync -j2
@@ -76,12 +77,14 @@ jobs:
           done
           grep -q '^progress=continue$' "$proof/capture-progress.txt"
           open -n --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" --args gui --settings-dir "$proof/settings"
-          "$RUNNER_TEMP/modsync-input" 2>&1 | tee "$proof/actions.log"
+          result=0
+          "$RUNNER_TEMP/modsync-input" 2>&1 | tee "$proof/actions.log" || result=$?
           finish_capture
           trap - EXIT
           ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -f null -
           ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -c copy -movflags +faststart "$proof/desktop.mp4"
           shasum -a 256 "$proof/desktop.mp4" > "$proof/desktop.sha256"
+          exit "$result"
       - name: Retain diagnostics and complete recordings
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
