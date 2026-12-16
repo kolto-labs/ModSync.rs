@@ -105,16 +105,15 @@ def qualify_settings(settings_dir, settings_file):
     $ErrorActionPreference = 'Stop'
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
     foreach ($path in @($env:MODSYNC_PROOF_SETTINGS_DIR, $env:MODSYNC_PROOF_SETTINGS_FILE)) {
-      $acl = Get-Acl -LiteralPath $path
-      $acl.SetOwner($user)
-      Set-Acl -LiteralPath $path -AclObject $acl
+      & "$env:SystemRoot/System32/icacls.exe" $path /setowner "*$($user.Value)"
+      if ($LASTEXITCODE -ne 0) { throw 'Failed to assign fixture settings owner' }
       $actual = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier])
       if ($actual.Value -cne $user.Value) { throw 'Settings owner does not match current user' }
     }
     """
     env = dict(os.environ, MODSYNC_PROOF_SETTINGS_DIR=str(settings_dir),
                MODSYNC_PROOF_SETTINGS_FILE=str(settings_file))
-    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+    result = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", script],
                             env=env, capture_output=True, text=True, timeout=30)
     require(result.returncode == 0, f"Fixture settings ownership failed: {result.stderr}")
 
