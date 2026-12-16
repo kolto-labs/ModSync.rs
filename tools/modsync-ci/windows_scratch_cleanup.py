@@ -9,6 +9,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,8 @@ def firewall(binary, name, remove=False):
     if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' }).Count) {
       throw 'All active firewall profiles must be enabled for this proof'
     }
-    $remote = @('0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::/0')
+    $remote = @(ConvertFrom-Json -InputObject $env:MODSYNC_PROOF_REMOTE)
+    $scopes = @{}
     foreach ($direction in @('Inbound','Outbound')) {
       $n = if ($direction -eq 'Inbound') { $names[0] } else { $names[1] }
       New-NetFirewallRule -Name $n -DisplayName $n -Direction $direction -Action Block -Enabled True -Profile Any -Program $env:MODSYNC_PROOF_PROGRAM -RemoteAddress $remote | Out-Null
@@ -58,16 +60,27 @@ def firewall(binary, name, remove=False):
       $app = $rule | Get-NetFirewallApplicationFilter
       if ($app.Program -ne $env:MODSYNC_PROOF_PROGRAM) { throw 'Firewall program mismatch' }
       $addresses = @($rule | Get-NetFirewallAddressFilter | Select-Object -ExpandProperty RemoteAddress)
-      if (@(Compare-Object $remote $addresses).Count) { throw 'Firewall address mismatch' }
+      $scopes[$direction] = $addresses
     }
-    @{enabledProfiles=@($profiles.Name); blockedRemoteAddresses=$remote; program=$env:MODSYNC_PROOF_PROGRAM; inbound=$true; outbound=$true} | ConvertTo-Json -Compress
+    @{enabledProfiles=@($profiles.Name); blockedRemoteAddresses=$scopes; program=$env:MODSYNC_PROOF_PROGRAM; inbound=$true; outbound=$true} | ConvertTo-Json -Compress
     """
-    env = dict(os.environ, MODSYNC_PROOF_RULE=name,
-               MODSYNC_PROOF_PROGRAM=str(binary), MODSYNC_PROOF_REMOVE=str(int(remove)))
+    ipv4 = list(ipaddress.ip_network("0.0.0.0/0").address_exclude(ipaddress.ip_network("127.0.0.0/8")))
+    ipv6 = list(ipaddress.ip_network("::/0").subnets())
+    networks = ipv4 + ipv6
+    env = dict(os.environ, MODSYNC_PROOF_RULE=name, MODSYNC_PROOF_PROGRAM=str(binary),
+               MODSYNC_PROOF_REMOVE=str(int(remove)),
+               MODSYNC_PROOF_REMOTE=json.dumps([str(network) for network in networks]))
     result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                             env=env, capture_output=True, text=True, timeout=45)
     require(result.returncode == 0, f"Firewall enforcement failed: {result.stderr}")
-    return None if remove else json.loads(result.stdout)
+    if remove:
+        return None
+    rules = json.loads(result.stdout)
+    for direction in ("Inbound", "Outbound"):
+        addresses = rules["blockedRemoteAddresses"][direction]
+        effective = {ipaddress.ip_network(address, strict=False) for address in addresses}
+        require(effective == set(networks), f"Firewall {direction} address mismatch: {addresses}")
+    return rules
 
 
 class Relay:
