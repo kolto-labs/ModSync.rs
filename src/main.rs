@@ -373,9 +373,12 @@ enum Action {
         /// Output format; defaults to TOML.
         #[arg(short, long)]
         format: Option<String>,
-        /// Draft instructions from prose; generated steps require review before installation.
+        /// Reproduce the reference drafter's instructions from prose.
         #[arg(long)]
         parse_directions: bool,
+        /// Draft from prose using corrected folder, file, and action parsing.
+        #[arg(long, conflicts_with = "parse_directions")]
+        draft_corrected: bool,
         /// Omit empty instruction defaults from TOML, preserving their complete loaded model.
         #[arg(long)]
         compact_instruction_defaults: bool,
@@ -2649,6 +2652,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             format,
             compact_instruction_defaults,
             parse_directions,
+            draft_corrected,
             review_draft,
             review_verified_drafts,
             ignore_errors,
@@ -2683,7 +2687,9 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                     eprintln!("{warning}");
                 }
             }
-            if parse_directions {
+            if draft_corrected {
+                modsync::draft::generate_corrected(&mut guide);
+            } else if parse_directions {
                 modsync::draft::generate(&mut guide);
             }
             let cancelled = modsync::p2p::stop_signal_flag()?;
