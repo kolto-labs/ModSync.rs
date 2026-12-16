@@ -1,0 +1,118 @@
+import ApplicationServices
+import AppKit
+import Foundation
+
+func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    var value: CFTypeRef?
+    return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+}
+
+func node(_ value: CFTypeRef?) -> AXUIElement? {
+    guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+    return (value as! AXUIElement)
+}
+
+func children(_ element: AXUIElement) -> [AXUIElement] {
+    attribute(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
+}
+
+func label(_ element: AXUIElement) -> String {
+    [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].compactMap {
+        attribute(element, $0) as? String
+    }.joined(separator: " ")
+}
+
+func descendants(_ element: AXUIElement, depth: Int) -> [AXUIElement] {
+    guard depth > 0 else { return [element] }
+    return [element] + children(element).flatMap { descendants($0, depth: depth - 1) }
+}
+
+func waitFor<T>(_ reason: String, _ read: () -> T?) throws -> T {
+    for _ in 0..<60 {
+        if let value = read() { return value }
+        Thread.sleep(forTimeInterval: 0.25)
+    }
+    throw Failure.timeout(reason)
+}
+
+enum Failure: Error { case denied, timeout(String), coordinates(String), event }
+
+func click(_ element: AXUIElement) throws {
+    var point = CGPoint.zero
+    var size = CGSize.zero
+    guard let position = attribute(element, kAXPositionAttribute),
+          CFGetTypeID(position) == AXValueGetTypeID(),
+          let bounds = attribute(element, kAXSizeAttribute),
+          CFGetTypeID(bounds) == AXValueGetTypeID(),
+          AXValueGetValue(position as! AXValue, .cgPoint, &point),
+          AXValueGetValue(bounds as! AXValue, .cgSize, &size),
+          size.width > 0, size.height > 0
+    else { throw Failure.coordinates(label(element)) }
+    point = CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
+    let source = CGEventSource(stateID: .combinedSessionState)
+    guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+          let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+    else { throw Failure.event }
+    down.setIntegerValueField(.mouseEventClickState, value: 1)
+    up.setIntegerValueField(.mouseEventClickState, value: 1)
+    down.post(tap: .cghidEventTap)
+    Thread.sleep(forTimeInterval: 0.15)
+    up.post(tap: .cghidEventTap)
+}
+
+func run() throws {
+    guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess()
+    else { throw Failure.denied }
+    let bundleIdentifier = "org.koltolabs.modsync.menu-proof"
+    let target = try waitFor("ModSync PID") {
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
+    }
+    let app = AXUIElementCreateApplication(target.processIdentifier)
+    let window = try waitFor("ModSync window") {
+        (attribute(app, kAXWindowsAttribute) as? [AXUIElement])?.first {
+            attribute($0, kAXMinimizeButtonAttribute) != nil
+        }
+    }
+    let statusBar = try waitFor("ModSync menu bar") { node(attribute(app, kAXExtrasMenuBarAttribute)) }
+    func statusItem() -> AXUIElement? {
+        descendants(statusBar, depth: 2).first {
+            (attribute($0, kAXRoleAttribute) as? String) == kAXMenuBarItemRole
+                && label($0).contains("ModSync")
+        }
+    }
+    let item = try waitFor("ModSync sharing status item", statusItem)
+    let minimize = try waitFor("ModSync minimize control") { node(attribute(window, kAXMinimizeButtonAttribute)) }
+    try click(minimize)
+    let _: Bool = try waitFor("ModSync window minimization") {
+        (attribute(window, kAXMinimizedAttribute) as? Bool) == true ? true : nil
+    }
+    print("Minimized the ModSync window")
+    try click(item)
+    func menuItem(_ title: String) -> AXUIElement? {
+        descendants(statusBar, depth: 5).first {
+            (attribute($0, kAXRoleAttribute) as? String) == kAXMenuItemRole && label($0).contains(title)
+        }
+    }
+    let open = try waitFor("Open ModSync item") { menuItem("Open ModSync") }
+    _ = try waitFor("Pause item") { menuItem("Pause sharing") }
+    _ = try waitFor("Resume item") { menuItem("Resume sharing") }
+    _ = try waitFor("Quit item") { menuItem("Quit ModSync") }
+    print("Verified all five rows in the native sharing menu")
+    try click(open)
+    let _: Bool = try waitFor("same window restored") {
+        (attribute(window, kAXMinimizedAttribute) as? Bool) == false ? true : nil
+    }
+    print("Restored the same ModSync window")
+    let again = try waitFor("sharing status item after reopen", statusItem)
+    try click(again)
+    let quit = try waitFor("Quit ModSync item") { menuItem("Quit ModSync") }
+    try click(quit)
+    let _: Bool = try waitFor("idle ModSync exit") { target.isTerminated ? true : nil }
+    print("Quit the idle desktop app from the sharing menu")
+}
+do {
+    try run()
+} catch {
+    fputs("Native ModSync menu proof failed: \(error)\n", stderr)
+    exit(1)
+}

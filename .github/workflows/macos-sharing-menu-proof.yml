@@ -1,0 +1,92 @@
+name: Record the ModSync macOS sharing menu
+on:
+  push:
+    branches: [cairo/macos-sharing-preflight]
+    paths:
+      - .github/workflows/macos-sharing-menu-proof.yml
+      - tools/modsync-ci/macos_sharing_menu_proof.swift
+permissions: {contents: read}
+jobs:
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      APP_HEAD: 1fd05d66c0d5d29208644acb156e2040a938c0fa
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.APP_HEAD }}
+          path: app
+          persist-credentials: false
+      - name: Verify inputs and compile the production desktop and input helper
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          test "$(git -C app rev-parse HEAD)" = "$APP_HEAD"
+          rustup toolchain install 1.95.0 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: app
+          key: macos-sharing-menu
+      - name: Build the verified source
+        working-directory: app
+        run: cargo +1.95.0 build --locked --lib --bin modsync -j2
+      - name: Exercise ordinary native input from startup to exit
+        run: |
+          set -euo pipefail
+          proof="$RUNNER_TEMP/mac-menu-proof"
+          bundle="$RUNNER_TEMP/ModSync Menu Proof.app"
+          mkdir -p "$proof/settings" "$bundle/Contents/MacOS"
+          cat > "$bundle/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleIdentifier</key><string>org.koltolabs.modsync.menu-proof</string>
+            <key>CFBundleExecutable</key><string>modsync</string>
+            <key>CFBundleName</key><string>ModSync Menu Proof</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          install -m 755 app/target/debug/modsync "$bundle/Contents/MacOS/modsync"
+          printf '%s\n' "$APP_HEAD" > "$proof/app-source.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$proof/probe-source.txt"
+          shasum -a 256 "$bundle/Contents/MacOS/modsync" > "$proof/modsync.sha256"
+          printf '{"peerSharing":true,"peerKeepSharing":true,"peerCloseToTray":true,"peerCloseToTaskbar":true,"peerUploadWhileDownloading":false,"peerTrackerListUrl":[],"peerTrackers":["http://127.0.0.1:1/announce"]}\n' > "$proof/settings/settings.json"
+          printf '{"enabled":false,"user_consented":false,"anonymous_user_id":"1e83bcb5-2be2-4517-af50-ebd8006c4fec","session_id":"b43f0a34-06e5-4640-b9d4-017745f036be","is_first_run":false}\n' > "$proof/settings/telemetry_config.json"
+          swiftc tools/modsync-ci/macos_sharing_menu_proof.swift -o "$RUNNER_TEMP/modsync-input"
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -f avfoundation -list_devices true -i '' >"$proof/capture-devices.txt" 2>&1 || true
+          screen=$(sed -nE 's/.*\[([0-9]+)\] Capture screen 0$/\1/p' "$proof/capture-devices.txt" | head -1)
+          test -n "$screen"
+          ffmpeg -nostdin -loglevel error -y -progress "$proof/capture-progress.txt" \
+            -f avfoundation -capture_cursor 1 -framerate 12 -i "$screen:none" \
+            -c:v libx264 -pix_fmt yuv420p -preset ultrafast "$proof/desktop.mkv" >"$proof/recorder.log" 2>&1 &
+          capture=$!
+          finish_capture() { kill -INT "$capture" 2>/dev/null || true; wait "$capture" || true; }
+          trap finish_capture EXIT
+          for _ in {1..50}; do
+            if grep -q '^progress=continue$' "$proof/capture-progress.txt" 2>/dev/null; then break; fi
+            kill -0 "$capture"
+            sleep 0.2
+          done
+          grep -q '^progress=continue$' "$proof/capture-progress.txt"
+          open -n --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" --args gui --settings-dir "$proof/settings"
+          "$RUNNER_TEMP/modsync-input" 2>&1 | tee "$proof/actions.log"
+          finish_capture
+          trap - EXIT
+          ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -f null -
+          ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -c copy -movflags +faststart "$proof/desktop.mp4"
+          shasum -a 256 "$proof/desktop.mp4" > "$proof/desktop.sha256"
+      - name: Retain diagnostics and complete recordings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: modsync-macos-menu-${{ env.APP_HEAD }}
+          path: ${{ runner.temp }}/mac-menu-proof
+          if-no-files-found: ignore
+          retention-days: 7
