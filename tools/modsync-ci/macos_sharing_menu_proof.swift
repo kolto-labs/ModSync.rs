@@ -85,10 +85,16 @@ func run() throws {
     }
     let active = CommandLine.arguments.contains("--active")
     func button(_ title: String) -> AXUIElement? {
-        descendants(window, depth: 14).first {
-            (attribute($0, kAXRoleAttribute) as? String) == kAXButtonRole
-                && label($0).trimmingCharacters(in: .whitespacesAndNewlines) == title
-                && (attribute($0, kAXEnabledAttribute) as? Bool) != false
+        descendants(window, depth: 14).first { element in
+            let role = attribute(element, kAXRoleAttribute) as? String
+            let labels = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap {
+                attribute(element, $0) as? String
+            }
+            return (role == kAXButtonRole || role == kAXDisclosureTriangleRole)
+                && labels.contains { value in
+                    value == title || (title == "Fetch Downloads" && value.hasSuffix(" \(title)"))
+                }
+                && (attribute(element, kAXEnabledAttribute) as? Bool) != false
         }
     }
     func activate(_ title: String) throws {
@@ -98,8 +104,9 @@ func run() throws {
         descendants(window, depth: 14).contains { label($0).hasPrefix("Active: ") }
     }
     if active {
-        if button("Fetch Downloads") == nil, let downloads = button("Downloads") {
-            try click(downloads)
+        if button("Fetch Downloads") == nil {
+            try activate("Guide and settings")
+            try activate("Downloads")
         }
         try activate("Fetch Downloads")
         var openedOptions = false
