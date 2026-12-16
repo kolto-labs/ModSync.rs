@@ -58,7 +58,7 @@ jobs:
     env:
       GAME: ${{ matrix.game }}
       PATCHER_ENGINE: ${{ matrix.patcher }}
-      KQ_REV: 46fdc40ece75c4e0182ef1847d64419853d55312
+      KQ_REV: 0d35096c17f79f4cf5d0f2824d42ab18fc9d5cfe
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
