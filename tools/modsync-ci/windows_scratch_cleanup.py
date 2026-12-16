@@ -98,6 +98,27 @@ def firewall(binary, name, remove=False):
     return rules
 
 
+def qualify_settings(settings_dir, settings_file):
+    # Elevated runner processes may create Windows files with Administrators as
+    # owner. ModSync expects the token's user SID for the actual settings paths.
+    script = r"""
+    $ErrorActionPreference = 'Stop'
+    $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    foreach ($path in @($env:MODSYNC_PROOF_SETTINGS_DIR, $env:MODSYNC_PROOF_SETTINGS_FILE)) {
+      $acl = Get-Acl -LiteralPath $path
+      $acl.SetOwner($user)
+      Set-Acl -LiteralPath $path -AclObject $acl
+      $actual = (Get-Acl -LiteralPath $path).GetOwner([System.Security.Principal.SecurityIdentifier])
+      if ($actual.Value -cne $user.Value) { throw 'Settings owner does not match current user' }
+    }
+    """
+    env = dict(os.environ, MODSYNC_PROOF_SETTINGS_DIR=str(settings_dir),
+               MODSYNC_PROOF_SETTINGS_FILE=str(settings_file))
+    result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+                            env=env, capture_output=True, text=True, timeout=30)
+    require(result.returncode == 0, f"Fixture settings ownership failed: {result.stderr}")
+
+
 class Relay:
     """A closed byte gate prevents completion before payload lock placement."""
     def __init__(self, upstream):
@@ -236,7 +257,7 @@ def main():
         expected = make_zip(archive, b"native Windows scratch cleanup proof\n" * 8192)
         receipt["expectedSha256"] = expected
         seed = launch("seed", ["torrent-derive", "--archive", str(archive), "--url", SHARED_URL,
-                               "--settings-dir", str(root / "settings"), "--no-proxy", "--seed",
+                               "--settings-dir", str(root / "seed-settings"), "--no-proxy", "--seed",
                                "--tracker", "http://127.0.0.1:1/announce"], env)
         deadline = time.monotonic() + 60
         info = None
@@ -259,13 +280,15 @@ def main():
                     "peerProxies": [], "peerProxyListUrl": None, "peerTrackerListUrl": [],
                     "peerTrackers": ["http://127.0.0.1:1/announce"],
                     "peerExtraPeers": [f"127.0.0.1:{relay.port}"]}
-        (root / "settings" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        settings_file = root / "settings" / "settings.json"
+        settings_file.write_text(json.dumps(settings), encoding="utf-8")
+        qualify_settings(settings_file.parent, settings_file)
         guide = root / "guide.toml"
         write_guide(guide, "22222222-2222-4222-8222-222222222222", "Cleanup proof",
                     "ExtractTo", SHARED_URL, archive.name)
         table = f'[Components.ResourceRegistry."{SHARED_URL}"]\n'
         metadata = "".join(f"{key} = {json.dumps(info[value])}\n" for key, value in
-                           (("ContentHashSHA256", "sha256"), ("Magnet", "magnet"), ("TorrentInfo", "torrent_info")))
+                           (("ContentHashSHA256", "sha256"), ("Magnet", "magnet"), ("TorrentInfo", "torrentInfo")))
         text = guide.read_text(encoding="utf-8")
         guide.write_text(text.replace(f'[Components.ResourceRegistry."{SHARED_URL}".Files]',
                                       table + metadata + f'\n[Components.ResourceRegistry."{SHARED_URL}".Files]'), encoding="utf-8")
