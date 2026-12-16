@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-desktop-proof.yml
       - tools/modsync-ci/windows_desktop_proof.py
+      - tools/modsync-ci/windows_tray_transfer_probe.py
   workflow_dispatch:
     inputs:
       proof_sha:
@@ -114,13 +115,13 @@ jobs:
         run: |
           python tools/modsync-ci/windows_tray_preflight.py --expected-sha $env:PROOF_SHA --output "$env:RUNNER_TEMP/native-desktop/preflight"
           if ($LASTEXITCODE) { throw 'Current desktop is blocked' }
-      - name: Record normal app launch and native GUI telemetry refusal
-        timeout-minutes: 4
+      - name: Record opt-out and close-to-tray with an original shared archive
+        timeout-minutes: 5
         shell: pwsh
         env:
           PROOF_SHA: ${{ github.event_name == 'push' && github.sha || inputs.proof_sha }}
         run: |
-          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary _tray_app/target/debug/modsync.exe --build-receipt "$env:RUNNER_TEMP/native-desktop/build.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop" --tray-opt-in
+          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary _tray_app/target/debug/modsync.exe --build-receipt "$env:RUNNER_TEMP/native-desktop/build.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop" --tray-opt-in --tray-transfer
           if ($LASTEXITCODE) { throw 'Recorded desktop proof blocked; inspect distinct acceptance states' }
       - name: Retain recording and receipts without release publication
         if: always()
