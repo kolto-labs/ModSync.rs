@@ -1,0 +1,31 @@
+name: Discover native macOS desktop proof capability
+on:
+  push:
+    branches: [cairo/macos-sharing-preflight]
+    paths:
+      - .github/workflows/macos-sharing-preflight.yml
+      - tools/modsync-ci/macos_sharing_preflight.swift
+permissions: {contents: read}
+jobs:
+  desktop:
+    runs-on: macos-26
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Probe native access on this ephemeral desktop
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$GITHUB_WORKFLOW_SHA"
+          mkdir "$RUNNER_TEMP/macos-desktop-preflight"
+          swift tools/modsync-ci/macos_sharing_preflight.swift "$RUNNER_TEMP/macos-desktop-preflight"
+      - name: Retain the preflight receipt
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macos-desktop-preflight-${{ github.sha }}
+          path: ${{ runner.temp }}/macos-desktop-preflight
+          if-no-files-found: error
+          retention-days: 7
