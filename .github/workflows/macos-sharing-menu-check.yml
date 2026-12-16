@@ -21,7 +21,7 @@ jobs:
           test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
           test "$RUNNER_ARCH" = ARM64
           rustup toolchain install 1.95.0 --profile minimal --component clippy --component rustfmt
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af8f12e0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: macos-sharing-menu
           cache-on-failure: true
