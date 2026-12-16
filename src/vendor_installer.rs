@@ -68,7 +68,7 @@ fn input_context(component: &Component) -> Result<Value> {
     // only this exact note in its raw or existing loader-normalized form, then
     // emit the loader form so independent JSON/TOML reloads remain identical.
     let canonical = serde_json::to_value(
-        crate::Guide::parse_preserving_selection(REVIEWED_INPUT, "json")?
+        crate::Guide::parse_preserving_selection_quiet(REVIEWED_INPUT, "json")?
             .components
             .into_iter()
             .next()

@@ -79,7 +79,7 @@ struct Source {
     raw: Vec<Value>,
     canonical: Guide,
 }
-fn source(document: &str, cancelled: &AtomicBool) -> Result<Source> {
+fn source(document: &str, cancelled: &AtomicBool) -> Result<&'static Source> {
     check(cancelled)?;
     ensure!(
         document.len() as u64 <= INPUT_LIMIT
@@ -87,17 +87,31 @@ fn source(document: &str, cancelled: &AtomicBool) -> Result<Source> {
             && sha(PLAN) == PLAN_SHA,
         "K1 original guide/plan byte pin differs"
     );
-    // Markdown drafting precedes JSON loader canonicalization, matching convert.
-    let mut original = Guide::parse(document, "md")?;
-    draft::generate(&mut original);
-    let raw = original
-        .components
-        .iter()
-        .map(serde_json::to_value)
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&original)?, "json")?;
+    static CACHE: std::sync::OnceLock<std::result::Result<Source, String>> =
+        std::sync::OnceLock::new();
+    let cached = CACHE
+        .get_or_init(|| {
+            (|| -> Result<Source> {
+                // Markdown drafting precedes JSON loader canonicalization, matching convert.
+                let mut original = Guide::parse(document, "md")?;
+                draft::generate(&mut original);
+                let raw = original
+                    .components
+                    .iter()
+                    .map(serde_json::to_value)
+                    .collect::<std::result::Result<Vec<_>, _>>()?;
+                let canonical = Guide::parse_preserving_selection_quiet(
+                    &serde_json::to_string(&original)?,
+                    "json",
+                )?;
+                Ok(Source { raw, canonical })
+            })()
+            .map_err(|error| format!("{error:#}"))
+        })
+        .as_ref()
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
     check(cancelled)?;
-    Ok(Source { raw, canonical })
+    Ok(cached)
 }
 fn original_owner<'a>(source: &'a Source, component: &Component) -> Result<&'a Component> {
     let owner = source
@@ -376,8 +390,8 @@ pub(crate) fn bind(
     let bytes = bounded_read(source_guide, INPUT_LIMIT, cancelled)?;
     let document = std::str::from_utf8(&bytes).context("K1 guide must retain exact UTF8 bytes")?;
     let source = source(document, cancelled)?;
-    original_owner(&source, component)?;
-    let _materials = admit_materializer(document, &source, archives_root, options, cancelled)?;
+    original_owner(source, component)?;
+    let _materials = admit_materializer(document, source, archives_root, options, cancelled)?;
     if role(&component.guid)? == Role::Galaxy {
         let admission = galaxy_map::admit_vanilla(
             component,
@@ -424,7 +438,7 @@ pub(crate) fn inspect_role(component: &Component) -> Result<Option<Role>> {
             .cloned()
             .context("K1 original owner absent")?,
     )?;
-    original_owner(&source, &original)?;
+    original_owner(source, &original)?;
     let choice = match binding.get("ExplicitGalaxyChoice") {
         None => None,
         Some(Value::String(choice)) => Some(choice.as_str()),
@@ -464,7 +478,7 @@ fn readmit_pending(
     let document = text(binding, "SourceGuideDocument")?;
     let source = source(document, cancelled)?;
     let original: Component = serde_json::from_value(binding["InputComponent"].clone())?;
-    let candidates = admit_materializer(document, &source, archives_root, options, cancelled)?;
+    let candidates = admit_materializer(document, source, archives_root, options, cancelled)?;
     if role(&original.guid)? == Role::Galaxy {
         let choice = binding["ExplicitGalaxyChoice"]
             .as_str()
@@ -740,7 +754,7 @@ pub fn bind_guide(
     let bytes = bounded_read(source_guide, INPUT_LIMIT, cancelled)?;
     let document = std::str::from_utf8(&bytes)?;
     let source = source(document, cancelled)?;
-    source_partition(&source, guide)?;
+    source_partition(source, guide)?;
     let mut bound = guide.clone();
     for component in &mut bound.components {
         if [HRMENUS, GALAXY, FOURGB].contains(&component.guid.as_str()) {
@@ -754,7 +768,7 @@ pub fn bind_guide(
                 .context("Missing K1 owner")?;
             let mut compare = component.clone();
             compare.is_selected = original.is_selected;
-            original_owner(&source, &compare)?;
+            original_owner(source, &compare)?;
             let choice = (compare.guid == GALAXY).then_some(explicit_galaxy_choice);
             bind(
                 &mut compare,
@@ -769,7 +783,7 @@ pub fn bind_guide(
             *component = compare;
         }
     }
-    let schedule = schedule_record(&source, &bound)?;
+    let schedule = schedule_record(source, &bound)?;
     let active_inventory = json!(
         bound
             .components
@@ -818,9 +832,9 @@ pub(crate) fn execution_order(guide: &Guide) -> Result<Option<Vec<usize>>> {
         .context("Missing K1 HRMenus owner")?;
     let document = text(&owner.metadata[BINDING], "SourceGuideDocument")?;
     let source = source(document, &AtomicBool::new(false))?;
-    let retained = source_partition(&source, guide)?;
+    let retained = source_partition(source, guide)?;
     ensure!(
-        record == &schedule_record(&source, guide)?,
+        record == &schedule_record(source, guide)?,
         "K1 closed schedule differs"
     );
     let inventory: Vec<_> = retained.iter().map(|c| c.guid.as_str()).collect();

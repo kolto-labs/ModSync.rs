@@ -804,7 +804,7 @@ fn community_source(recipe: &Recipe) -> Result<&'static CommunitySource> {
         draft::generate(&mut guide);
         ensure!(guide.components.len() == count, "Community Patch original source inventory differs");
         let raw = serde_json::to_value(&guide.components[index])?;
-        let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&guide)?, "json")?;
+        let canonical = Guide::parse_preserving_selection_quiet(&serde_json::to_string(&guide)?, "json")?;
         let canonical = canonical.components[index].clone();
         let plan: Value = serde_json::from_slice(plan)?;
         ensure!(plan["guide_sha256"] == guide_sha, "Community Patch original plan guide differs");
@@ -1011,7 +1011,7 @@ fn canonical_context(recipe: &Recipe, component: &Component) -> Result<Component
     if community_guid(&recipe.component_guid) {
         community_source(recipe)?;
     }
-    let guide = Guide::parse_preserving_selection(
+    let guide = Guide::parse_preserving_selection_quiet(
         &serde_json::to_string(&recipe.raw_input_component)?,
         "json",
     )?;

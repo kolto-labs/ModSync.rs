@@ -120,7 +120,7 @@ fn load_original() -> Result<Guide> {
     ensure!(sha(bytes) == GUIDE_SHA, "Compiled K2 guide differs");
     let mut guide = Guide::parse(std::str::from_utf8(bytes)?, "md")?;
     crate::draft::generate(&mut guide);
-    let guide = Guide::parse_preserving_selection(&serde_json::to_string(&guide)?, "json")?;
+    let guide = Guide::parse_preserving_selection_quiet(&serde_json::to_string(&guide)?, "json")?;
     ensure!(
         guide.components.len() == 151,
         "K2 source owner count differs"

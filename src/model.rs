@@ -240,6 +240,11 @@ impl Guide {
         Self::parse_observed(text, format, false)
     }
 
+    /// Parse an internal canonicalized document without emitting duplicate-option stderr logs.
+    pub(crate) fn parse_preserving_selection_quiet(text: &str, format: &str) -> Result<Self> {
+        Self::parse_observed_with(text, format, false, false)
+    }
+
     /// Markdown's fenced instruction blocks parse through here: the C# Markdown ingest path
     /// never runs load-time duplicate-option removal, so neither may its embedded guides.
     pub(crate) fn parse_without_dedup(
@@ -247,12 +252,21 @@ impl Guide {
         format: &str,
         default_selection: bool,
     ) -> Result<Self> {
-        Self::parse_with(text, format, false, default_selection)
+        Self::parse_with(text, format, false, default_selection, true)
     }
 
     fn parse_observed(text: &str, format: &str, default_selection: bool) -> Result<Self> {
+        Self::parse_observed_with(text, format, default_selection, true)
+    }
+
+    fn parse_observed_with(
+        text: &str,
+        format: &str,
+        default_selection: bool,
+        log_dedup: bool,
+    ) -> Result<Self> {
         let started = std::time::Instant::now();
-        let mut result = Self::parse_with(text, format, true, default_selection);
+        let mut result = Self::parse_with(text, format, true, default_selection, log_dedup);
         let normalized = format.trim().to_ascii_lowercase();
         let kind = canonical_format(&normalized).unwrap_or(
             if normalized.is_empty() || normalized == "auto" {
@@ -284,15 +298,22 @@ impl Guide {
         default_selection: bool,
         budget: &mut yaml::Budget,
     ) -> Result<Self> {
-        Self::parse_with_yaml_budget(text, "yaml", false, default_selection, budget)
+        Self::parse_with_yaml_budget(text, "yaml", false, default_selection, true, budget)
     }
 
-    fn parse_with(text: &str, format: &str, dedup: bool, default_selection: bool) -> Result<Self> {
+    fn parse_with(
+        text: &str,
+        format: &str,
+        dedup: bool,
+        default_selection: bool,
+        log_dedup: bool,
+    ) -> Result<Self> {
         Self::parse_with_yaml_budget(
             text,
             format,
             dedup,
             default_selection,
+            log_dedup,
             &mut yaml::Budget::default(),
         )
     }
@@ -302,6 +323,7 @@ impl Guide {
         format: &str,
         dedup: bool,
         default_selection: bool,
+        log_dedup: bool,
         yaml_budget: &mut yaml::Budget,
     ) -> Result<Self> {
         ensure!(
@@ -312,7 +334,8 @@ impl Guide {
         let format = format.trim().to_ascii_lowercase();
         if format.is_empty() || format == "auto" {
             for hint in ["toml", "md", "yaml"] {
-                if let Ok(guide) = Self::parse_with(text, hint, dedup, default_selection) {
+                if let Ok(guide) = Self::parse_with(text, hint, dedup, default_selection, log_dedup)
+                {
                     return Ok(guide);
                 }
             }
@@ -321,9 +344,10 @@ impl Guide {
             } else {
                 "json"
             };
-            return Self::parse_with(text, terminal, dedup, default_selection).with_context(|| {
-                format!("Autodetect instruction format: terminal {terminal} parser")
-            });
+            return Self::parse_with(text, terminal, dedup, default_selection, log_dedup)
+                .with_context(|| {
+                    format!("Autodetect instruction format: terminal {terminal} parser")
+                });
         }
         let mut guide: Self = match canonical_format(&format).unwrap_or(&format) {
             "toml" => {
@@ -426,7 +450,7 @@ impl Guide {
         if dedup && canonical_format(&format) != Some("md") {
             let referenced = selection_references(&guide.components);
             for component in &mut guide.components {
-                remove_duplicate_options(component, &referenced);
+                remove_duplicate_options(component, &referenced, log_dedup);
             }
         }
         if default_selection && !guide.components.iter().any(|c| c.is_selected) {
@@ -1055,8 +1079,8 @@ impl Guide {
 
     /// Whether `parse(text, "auto")` reads `text` as Markdown.
     pub fn markdown_text(text: &str) -> bool {
-        Self::parse_with(text, "toml", true, true).is_err()
-            && Self::parse_with(text, "md", true, true).is_ok()
+        Self::parse_with(text, "toml", true, true, false).is_err()
+            && Self::parse_with(text, "md", true, true, false).is_ok()
     }
 
     /// C# `convert` (`ModBuildConverter.HandleDependencyResolutionErrors` over
@@ -1442,6 +1466,7 @@ fn option_has_selection_identity(
 fn remove_duplicate_options(
     component: &mut Component,
     referenced: &BTreeSet<crate::guid::Identity>,
+    log_dedup: bool,
 ) {
     let mut drop = vec![false; component.options.len()];
     let mut dropped = BTreeSet::new();
@@ -1460,11 +1485,13 @@ fn remove_duplicate_options(
                 if let Some(id) = guid_key(&duplicate.guid) {
                     dropped.insert(id);
                 }
-                eprintln!(
-                    "Component '{}': Duplicate option detected - '{}' (GUID: {}) has identical \
-                     instructions to '{}' (GUID: {}). Removing duplicate.",
-                    component.name, duplicate.name, duplicate.guid, kept.name, kept.guid
-                );
+                if log_dedup {
+                    eprintln!(
+                        "Component '{}': Duplicate option detected - '{}' (GUID: {}) has identical \
+                         instructions to '{}' (GUID: {}). Removing duplicate.",
+                        component.name, duplicate.name, duplicate.guid, kept.name, kept.guid
+                    );
+                }
             }
         }
     }

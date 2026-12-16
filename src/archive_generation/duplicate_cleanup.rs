@@ -48,8 +48,10 @@ fn source(game: usize) -> Result<&'static Component> {
                     guide.components.len() == count,
                     "Duplicate cleanup source inventory differs"
                 );
-                let canonical =
-                    Guide::parse_preserving_selection(&serde_json::to_string(&guide)?, "json")?;
+                let canonical = Guide::parse_preserving_selection_quiet(
+                    &serde_json::to_string(&guide)?,
+                    "json",
+                )?;
                 let owner = canonical.components[index].clone();
                 ensure!(
                     owner.name == "Remove Duplicate TGA/TPC"
@@ -158,7 +160,8 @@ pub fn bind_guide(guide: &mut Guide, cancelled: &AtomicBool) -> Result<()> {
             }
             continue;
         }
-        let normalized = Guide::parse_preserving_selection(&serde_json::to_string(owner)?, "json")?;
+        let normalized =
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(owner)?, "json")?;
         ensure!(
             normalized.components.len() == 1
                 && serde_json::to_value(&normalized.components[0])?

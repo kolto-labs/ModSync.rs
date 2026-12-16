@@ -222,7 +222,7 @@ pub(crate) fn admit(
     for owner in &profile.source_components {
         check(cancelled)?;
         let loaded =
-            Guide::parse_preserving_selection(&serde_json::to_string(&owner.raw)?, "json")?;
+            Guide::parse_preserving_selection_quiet(&serde_json::to_string(&owner.raw)?, "json")?;
         ensure!(
             loaded.components.len() == 1
                 && serde_json::to_value(&loaded.components[0])? == owner.canonical,

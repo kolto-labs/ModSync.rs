@@ -567,7 +567,7 @@ fn original_source(
         .iter()
         .map(serde_json::to_value)
         .collect::<std::result::Result<Vec<_>, _>>()?;
-    let canonical = Guide::parse_preserving_selection(&serde_json::to_string(&raw)?, "json")?;
+    let canonical = Guide::parse_preserving_selection_quiet(&serde_json::to_string(&raw)?, "json")?;
     ensure!(
         canonical.components.len() == count,
         "Original source-plan component inventory differs"

@@ -86,7 +86,7 @@ fn authorities() -> Result<&'static Vec<Authority>> {
             ensure!(hash(spec.guide)==spec.guide_sha && hash(spec.plan)==spec.plan_sha,"UCO original source hashes differ");
             let mut raw=Guide::parse(std::str::from_utf8(spec.guide)?,"md")?;
             draft::generate(&mut raw);
-            let source=Guide::parse_preserving_selection(&serde_json::to_string(&raw)?,"json")?;
+            let source=Guide::parse_preserving_selection_quiet(&serde_json::to_string(&raw)?,"json")?;
             ensure!(source.components.len()==spec.count && source.components[spec.index].guid==spec.owner,"UCO original source owner index differs");
             let owner=&source.components[spec.index];
             ensure!(owner.metadata.get("UnresolvedMasters")==Some(&json!(["Various Texture Mods"])) && owner.dependencies.len()==1,

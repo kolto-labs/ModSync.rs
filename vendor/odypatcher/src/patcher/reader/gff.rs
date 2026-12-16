@@ -245,8 +245,8 @@ impl ConfigReader<'_> {
                         );
                     }
                     value = FieldValueKind::constant(GffValue::LocDelta(locstring));
-                    key = key[..selector].to_string();
                 }
+                key = key[..selector].to_string();
             }
         }
 

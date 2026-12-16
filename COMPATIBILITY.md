@@ -1547,11 +1547,11 @@ so an option that followed a skipped one gets a new GUID.
 
 ## Corrected drafting on request, 2026-11-23 UTC
 
-An explicit request to draft from prose, `convert --parse-directions` or the desktop
-"Draft instructions from prose" button, now uses a corrected reading
-(`draft::generate_corrected`). Load-time drafting is unchanged: desktop file-open, CLI
-install/validate, `fetch-downloads` and every reviewed-recipe binding still call
-`draft::generate`, which keeps the pinned C# output byte for byte. Reviewed recipes
+An explicit interactive request to draft from prose via the desktop "Draft instructions
+from prose" button uses a corrected reading (`draft::generate_corrected`).
+`convert --parse-directions`, load-time drafting (desktop file-open, CLI
+install/validate, `fetch-downloads`), and every reviewed-recipe binding keep
+`draft::generate`, which preserves the pinned C# output byte for byte. Reviewed recipes
 compare a fresh draft of their source guide with stored, SHA-256 pinned inputs, and a
 guide opened for install must still match them, so that output cannot change.
 

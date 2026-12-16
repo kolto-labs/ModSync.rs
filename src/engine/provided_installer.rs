@@ -166,6 +166,9 @@ impl WinePrefixGuard {
         command
             .arg(argument)
             .env("WINEPREFIX", &self.prefix)
+            .env_remove("TMPDIR")
+            .env_remove("TEMP")
+            .env_remove("TMP")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
