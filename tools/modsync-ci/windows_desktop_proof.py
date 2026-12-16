@@ -179,7 +179,8 @@ def notification_target(native, process, output, receipt):
         time.sleep(0.2)
     require(icon_rect, "Explorer did not register the opted-in ModSync icon")
     receipt["tray_registration"] = {"callback_hwnd": callback, "icon_id": 1, "shell_rect": icon_rect}
-    receipt["acceptance"]["explorer_icon_discovery"] = "registered"
+    acceptance = receipt.setdefault("acceptance", {})
+    acceptance["explorer_icon_discovery"] = "registered"
 
     def notification_icons(elements):
         return [entry for entry in visible_elements(elements, "modsync")
@@ -216,6 +217,7 @@ def notification_target(native, process, output, receipt):
     else:
         receipt["tray_icon_container"] = {"class": "Shell_TrayWnd", "hwnd": taskbar}
     require(len(targets) == 1, "Explorer did not expose one visible ModSync notification icon")
+    acceptance["explorer_icon_discovery"] = "visible"
     return taskbar, targets[0]
 
 
@@ -240,7 +242,6 @@ def prove_idle_tray(native, process, hwnd, output, receipt):
     require(iconic(hwnd), "App did not enter the minimized state")
     receipt["tray_minimized_before_click"] = True
     reopen_from_notification(native, process, hwnd, output, receipt)
-    receipt["acceptance"]["explorer_icon_discovery"] = "visible"
     receipt["acceptance"]["tray_open_from_minimized"] = "verified"
     receipt["tray_reopened_screenshot"] = screenshot(output / "tray-reopened.png")
 
