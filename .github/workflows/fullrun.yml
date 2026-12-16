@@ -236,10 +236,7 @@ jobs:
           PYQUICK
       - name: Quick workflow validation
         if: steps.request.outputs.install_profile == 'quick'
-        uses: docker://rhysd/actionlint:1.7.12
-        env: {GOMAXPROCS: '2'}
-        with:
-          args: -color -config-file .github/actionlint.yaml
+        run: python3 tools/modsync-ci/ci_actionlint.py
       - name: Retain public plan
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -270,10 +267,7 @@ jobs:
         run: python -m unittest discover -s tools/modsync-ci -p 'test_*.py'
       - name: Validate workflow syntax and expressions
         if: ${{ success() || failure() }}
-        uses: docker://rhysd/actionlint:1.7.12
-        env: {GOMAXPROCS: '2'}
-        with:
-          args: -color -config-file .github/actionlint.yaml
+        run: python3 tools/modsync-ci/ci_actionlint.py
 
   lint:
     name: Rust lint and build gates
