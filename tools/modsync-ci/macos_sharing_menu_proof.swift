@@ -28,9 +28,9 @@ func descendants(_ element: AXUIElement, depth: Int) -> [AXUIElement] {
     return [element] + children(element).flatMap { descendants($0, depth: depth - 1) }
 }
 
-func waitFor<T>(_ reason: String, _ read: () -> T?) throws -> T {
+func waitFor<T>(_ reason: String, _ read: () throws -> T?) throws -> T {
     for _ in 0..<60 {
-        if let value = read() { return value }
+        if let value = try read() { return value }
         let deadline = Date(timeIntervalSinceNow: 0.25)
         RunLoop.current.run(until: deadline)
         Thread.sleep(forTimeInterval: max(0, deadline.timeIntervalSinceNow))
@@ -83,9 +83,44 @@ func run() throws {
                 && label($0).contains("ModSync")
         }
     }
+    let active = CommandLine.arguments.contains("--active")
+    func button(_ title: String) -> AXUIElement? {
+        descendants(window, depth: 14).first {
+            (attribute($0, kAXRoleAttribute) as? String) == kAXButtonRole
+                && label($0).trimmingCharacters(in: .whitespacesAndNewlines) == title
+                && (attribute($0, kAXEnabledAttribute) as? Bool) != false
+        }
+    }
+    func activate(_ title: String) throws {
+        try click(waitFor(title) { button(title) })
+    }
+    func archiveIsSharing() -> Bool {
+        descendants(window, depth: 14).contains { label($0).hasPrefix("Active: ") }
+    }
+    if active {
+        if button("Fetch Downloads") == nil, let downloads = button("Downloads") {
+            try click(downloads)
+        }
+        try activate("Fetch Downloads")
+        var openedOptions = false
+        var resumed = false
+        let _: Bool = try waitFor("active original archive sharing") {
+            if archiveIsSharing() { return true }
+            if !openedOptions, let options = button("Network options") {
+                try click(options)
+                openedOptions = true
+            }
+            if !resumed, let resume = button("Resume") {
+                try click(resume)
+                resumed = true
+            }
+            return nil
+        }
+        print("Original archive reached active sharing")
+    }
     let item = try waitFor("ModSync sharing status item", statusItem)
-    let minimize = try waitFor("ModSync minimize control") { node(attribute(window, kAXMinimizeButtonAttribute)) }
-    try click(minimize)
+    let control = active ? kAXCloseButtonAttribute : kAXMinimizeButtonAttribute
+    try click(waitFor("ModSync window control") { node(attribute(window, control)) })
     let _: Bool = try waitFor("ModSync window minimization") {
         (attribute(window, kAXMinimizedAttribute) as? Bool) == true ? true : nil
     }
@@ -106,15 +141,31 @@ func run() throws {
         (attribute(window, kAXMinimizedAttribute) as? Bool) == false ? true : nil
     }
     print("Restored the same ModSync window")
-    let again = try waitFor("sharing status item after reopen", statusItem)
-    try click(again)
-    let quit = try waitFor("Quit ModSync item") { menuItem("Quit ModSync") }
-    try click(quit)
-    let _: Bool = try waitFor("idle ModSync exit") {
+    func choose(_ title: String) throws {
+        try click(waitFor("sharing status item after reopen", statusItem))
+        try click(waitFor(title) {
+            guard let row = menuItem(title), (attribute(row, kAXEnabledAttribute) as? Bool) == true else { return nil }
+            return row
+        })
+    }
+    if active {
+        try choose("Pause sharing")
+        try choose("Resume sharing")
+        let _: Bool = try waitFor("archive sharing after resume") { archiveIsSharing() ? true : nil }
+        print("Paused and resumed the active archive from the AppKit menu")
+        try choose("Quit ModSync")
+        try activate("Keep open")
+        print("Cancelled guarded Quit while sharing")
+        try choose("Quit ModSync")
+        try activate("Stop and close")
+    } else {
+        try choose("Quit ModSync")
+    }
+    let _: Bool = try waitFor("ModSync exit") {
         if target.isTerminated { return true }
         return Darwin.kill(target.processIdentifier, 0) == -1 && errno == ESRCH ? true : nil
     }
-    print("Quit the idle desktop app from the sharing menu")
+    print(active ? "Confirmed guarded Quit and stopped the active desktop app" : "Quit the idle desktop app from the sharing menu")
 }
 do {
     try run()

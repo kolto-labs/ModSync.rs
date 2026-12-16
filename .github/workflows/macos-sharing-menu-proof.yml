@@ -53,12 +53,51 @@ jobs:
             <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           PLIST
-          install -m 755 app/target/debug/modsync "$bundle/Contents/MacOS/modsync"
+          install -m 755 app/target/debug/modsync "$bundle/Contents/MacOS/modsync-production"
+          cat > "$bundle/Contents/MacOS/modsync" <<'SCRIPT'
+          #!/bin/sh
+          export MODSYNC_ALLOW_LOOPBACK_P2P=1 MODSYNC_P2P_TRANSPORT=direct
+          exec /usr/bin/sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))' "$(dirname "$0")/modsync-production" "$@"
+          SCRIPT
+          chmod 755 "$bundle/Contents/MacOS/modsync"
           printf '%s\n' "$APP_HEAD" > "$proof/app-source.txt"
           printf '%s\n' "$GITHUB_SHA" > "$proof/probe-source.txt"
-          shasum -a 256 "$bundle/Contents/MacOS/modsync" > "$proof/modsync.sha256"
-          printf '{"peerSharing":true,"peerKeepSharing":true,"peerCloseToTray":true,"peerCloseToTaskbar":true,"peerUploadWhileDownloading":false,"peerTrackerListUrl":[],"peerTrackers":["http://127.0.0.1:1/announce"]}\n' > "$proof/settings/settings.json"
+          shasum -a 256 "$bundle/Contents/MacOS/modsync-production" > "$proof/modsync.sha256"
+          printf '{"peerSharing":true,"peerKeepSharing":true,"peerCloseToTray":true,"peerCloseToTaskbar":true,"peerMode":"fallback","peerUploadWhileDownloading":false,"peerProxies":[],"peerProxyListUrl":null,"peerTrackerListUrl":[],"peerTrackers":["http://127.0.0.1:1/announce"],"peerExtraPeers":["127.0.0.1:1"]}\n' > "$proof/settings/settings.json"
           printf '{"enabled":false,"user_consented":false,"anonymous_user_id":"1e83bcb5-2be2-4517-af50-ebd8006c4fec","session_id":"b43f0a34-06e5-4640-b9d4-017745f036be","is_first_run":false}\n' > "$proof/settings/telemetry_config.json"
+          PYTHONPATH=app/tools/modsync-ci python3 - "$proof" "$bundle/Contents/MacOS/modsync" <<'PY'
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+          from shared_source_gate import SHARED_URL, make_zip, write_guide
+
+          proof, binary = map(Path, sys.argv[1:])
+          workspace = proof / 'workspace'
+          workspace.mkdir()
+          archive = workspace / 'tray-proof.zip'
+          expected = make_zip(archive, b'Original ModSync tray qualification fixture\n' * 4096)
+          derived = subprocess.run([str(binary), 'torrent-derive', '--archive', str(archive),
+                                    '--url', SHARED_URL, '--settings-dir', str(proof / 'settings')],
+                                   check=True, capture_output=True, text=True, timeout=30)
+          result = json.loads(derived.stdout)
+          if result['sha256'] != expected:
+              raise RuntimeError('Native CLI derived a different archive hash')
+          guide = proof / 'tray-guide.toml'
+          write_guide(guide, '22222222-2222-4222-8222-222222222222', 'Tray proof',
+                      'ExtractTo', SHARED_URL, archive.name)
+          table = f'[Components.ResourceRegistry."{SHARED_URL}"]\n'
+          files = f'[Components.ResourceRegistry."{SHARED_URL}".Files]'
+          metadata = ''.join(f'{key} = {json.dumps(result[field])}\n'
+                             for key, field in (('ContentHashSHA256', 'sha256'),
+                                                ('Magnet', 'magnet'), ('TorrentInfo', 'torrent_info')))
+          original = guide.read_text(encoding='utf-8')
+          if original.count(files) != 1:
+              raise RuntimeError('Fixture guide source table missing')
+          guide.write_text(original.replace(files, table + metadata + '\n' + files), encoding='utf-8')
+          (proof / 'fixture.json').write_text(json.dumps({'sha256': expected,
+                                                          'info_hash': result['info_hash']}) + '\n')
+          PY
           swiftc tools/modsync-ci/macos_sharing_menu_proof.swift -o "$RUNNER_TEMP/modsync-input"
           command -v ffmpeg || brew install ffmpeg
           ffmpeg -f avfoundation -list_devices true -i '' >"$proof/capture-devices.txt" 2>&1 || true
@@ -76,9 +115,13 @@ jobs:
             sleep 0.2
           done
           grep -q '^progress=continue$' "$proof/capture-progress.txt"
-          open -n --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" --args gui --settings-dir "$proof/settings"
+          open -n --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" \
+            --args gui --settings-dir "$proof/settings" --allow-multiple-instances \
+            --input "$proof/tray-guide.toml" --source-dir "$proof/workspace"
           result=0
-          "$RUNNER_TEMP/modsync-input" 2>&1 | tee "$proof/actions.log" || result=$?
+          "$RUNNER_TEMP/modsync-input" --active 2>&1 | tee "$proof/actions.log" || result=$?
+          shasum -a 256 "$proof/workspace/tray-proof.zip" > "$proof/fixture-after.sha256"
+          test "$(cut -d ' ' -f 1 "$proof/fixture-after.sha256")" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$proof/fixture.json")"
           finish_capture
           trap - EXIT
           ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -f null -
