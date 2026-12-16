@@ -2229,6 +2229,11 @@ impl Engine {
             if path.starts_with(&self.settings.roots.game) {
                 continue;
             }
+            if matches!(instruction.action.as_str(), "Copy" | "Move")
+                && self.verified_loose_source(component, &path)?
+            {
+                continue;
+            }
             let prefix = self.source_prefix(&path);
             ensure!(
                 found(prefix.as_deref(), &pattern)? != Some(false),
@@ -2236,6 +2241,52 @@ impl Engine {
             );
         }
         Ok(())
+    }
+
+    /// A resource hash identifies one selected file. Only an exact top-level disk
+    /// source qualifies, so an extracted member with the same basename cannot
+    /// substitute for a missing or modified download.
+    fn verified_loose_source(&self, component: &Component, path: &Path) -> Result<bool> {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return Ok(false);
+        };
+        if path.parent() != Some(self.settings.roots.mods.as_path())
+            || name.contains(['*', '?', '[', ']'])
+            || archive::is_archive_filename(path)
+            || is_archive(name)
+        {
+            return Ok(false);
+        }
+        let Some((_, Content::Disk(physical))) = self.files.get(&self.path_policy.key(path)) else {
+            return Ok(false);
+        };
+        let mut hashes = component
+            .resource_registry
+            .values()
+            .filter_map(|metadata| {
+                let files = metadata.get("Files")?.as_object()?;
+                let mut enabled = files
+                    .iter()
+                    .filter(|(_, flag)| **flag != serde_json::Value::Bool(false));
+                let (selected, _) = enabled.next()?;
+                if enabled.next().is_some() || !crate::unicode_case::ordinal_eq(selected, name) {
+                    return None;
+                }
+                metadata.get("ContentHashSHA256")?.as_str()
+            })
+            .peekable();
+        if hashes.peek().is_none() {
+            return Ok(false);
+        }
+        let digest = crate::download_orchestrator::sha256_file_with_cancel(
+            physical,
+            &self.settings.cancelled,
+        )?;
+        ensure!(
+            hashes.all(|expected| digest.eq_ignore_ascii_case(expected)),
+            "SHA-256 mismatch for loose source '{name}'"
+        );
+        Ok(true)
     }
 
     /// The members one archive extracts (keys of their paths in the folder named
