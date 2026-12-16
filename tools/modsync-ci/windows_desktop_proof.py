@@ -187,6 +187,19 @@ def notification_target(native, process, output, receipt):
                 if entry["name"].casefold() == "modsync"
                 or entry["name"].casefold().startswith("modsync · ")]
 
+    def overflow_icons():
+        is_visible = native.api("IsWindowVisible", W.BOOL, W.HWND)
+        for cls in ("TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"):
+            popup = native.shell_window(cls)
+            if popup and is_visible(popup):
+                items = tree(popup)
+                write(output / "explorer-overflow-accessibility.json", items)
+                visible = notification_icons(items)
+                if visible:
+                    receipt["tray_icon_container"] = {"class": cls, "hwnd": popup}
+                    return visible
+        return []
+
     taskbar = native.shell_window("Shell_TrayWnd")
     require(taskbar, "Explorer taskbar unavailable")
     elements = tree(taskbar)
@@ -198,22 +211,16 @@ def notification_target(native, process, output, receipt):
         if icon_rect[0] <= x < icon_rect[2] and icon_rect[1] <= y < icon_rect[3]:
             targets.append(entry)
     if not targets:
-        overflow = visible_elements(elements, "show hidden icons")
-        require(len(overflow) == 1, "Expected one Explorer hidden-icons control")
-        receipt["tray_overflow_click"] = native.click(taskbar, overflow[0], foreground=False)
-        until = time.monotonic() + 10
-        while time.monotonic() < until and not targets:
-            for cls in ("TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"):
-                popup = native.shell_window(cls)
-                if popup:
-                    items = tree(popup)
-                    write(output / "explorer-overflow-accessibility.json", items)
-                    targets = notification_icons(items)
-                    if targets:
-                        receipt["tray_icon_container"] = {"class": cls, "hwnd": popup}
-                        break
-            if not targets:
+        targets = overflow_icons()
+        if not targets:
+            overflow = visible_elements(elements, "show hidden icons")
+            require(len(overflow) == 1, "Expected one Explorer hidden-icons control")
+            if not overflow[0]["name"].casefold().endswith(" hide"):
+                receipt["tray_overflow_click"] = native.click(taskbar, overflow[0], foreground=False)
+            until = time.monotonic() + 10
+            while time.monotonic() < until and not targets:
                 time.sleep(0.25)
+                targets = overflow_icons()
     else:
         receipt["tray_icon_container"] = {"class": "Shell_TrayWnd", "hwnd": taskbar}
     require(len(targets) == 1, "Explorer did not expose one visible ModSync notification icon")
