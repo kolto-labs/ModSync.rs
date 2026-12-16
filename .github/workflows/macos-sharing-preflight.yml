@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/macos-sharing-preflight.yml
       - tools/modsync-ci/macos_sharing_preflight.swift
+      - tools/modsync-ci/macos_sharing_input.swift
 permissions: {contents: read}
 jobs:
   desktop:
@@ -35,7 +36,17 @@ jobs:
           PLIST
           plutil -lint "$bundle/Contents/Info.plist"
           swiftc tools/modsync-ci/macos_sharing_preflight.swift -o "$bundle/Contents/MacOS/desktop-preflight"
-          open -n -W --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" --args "$proof" "$GITHUB_SHA"
+          swiftc tools/modsync-ci/macos_sharing_input.swift -o "$RUNNER_TEMP/desktop-input"
+          open -n --stdout "$proof/app.stdout.log" --stderr "$proof/app.stderr.log" "$bundle" --args "$proof" "$GITHUB_SHA"
+          for _ in {1..25}; do
+            test ! -s "$proof/target.json" || break
+            sleep 0.2
+          done
+          "$RUNNER_TEMP/desktop-input" "$proof/target.json" 2>&1 | tee "$proof/input.log"
+          for _ in {1..25}; do
+            test ! -s "$proof/preflight.json" || break
+            sleep 0.2
+          done
           cat "$proof/preflight.json"
           jq -e '.status == "interactive-preflight-passed"' "$proof/preflight.json"
       - name: Retain the preflight receipt

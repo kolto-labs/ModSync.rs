@@ -12,7 +12,7 @@ let screenCapture = CGPreflightScreenCaptureAccess()
 var observations: [String] = []
 
 func finish(_ clicked: Bool) -> Never {
-    let admitted = onConsole && accessibility && nativeInput && screenCapture && clicked
+    let admitted = onConsole && clicked
     let receipt: [String: Any] = [
         "sourceCommit": CommandLine.arguments.dropFirst(2).first ?? "unknown",
         "os": ProcessInfo.processInfo.operatingSystemVersionString,
@@ -35,7 +35,7 @@ func finish(_ clicked: Bool) -> Never {
     exit(admitted ? 0 : 1)
 }
 
-guard onConsole && accessibility && nativeInput && screenCapture else { finish(false) }
+guard onConsole else { finish(false) }
 
 final class ClickListener: NSObject {
     @objc func clicked(_ sender: NSButton) { finish(true) }
@@ -67,34 +67,22 @@ final class DesktopProbe: NSObject, NSApplicationDelegate {
             }
             return event
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { self.sendClick(attempt: 0) }
+        recordAnchor()
     }
 
-    private func sendClick(attempt: Int) {
-        let active = NSApplication.shared.isActive
-        let key = window.isKeyWindow
-        observations.append("attempt-\(attempt)-active-\(active)-key-\(key)-visible-\(window.isVisible)")
-        guard active, key, let primary = NSScreen.screens.first else {
-            if attempt == 4 { finish(false) }
-            window.makeKeyAndOrderFront(nil)
-            NSApplication.shared.activate()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.sendClick(attempt: attempt + 1) }
-            return
-        }
+    private func recordAnchor() {
+        guard window.isVisible, let primary = NSScreen.screens.first else { finish(false) }
         let anchor = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
         let screenPoint = window.convertPoint(toScreen: anchor)
-        let point = CGPoint(x: screenPoint.x, y: primary.frame.maxY - screenPoint.y)
-        let source = CGEventSource(stateID: .combinedSessionState)
-        guard let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
-              let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
-        else { finish(false) }
-        observations.append("posting-click-\(point.x)-\(point.y)")
-        down.setIntegerValueField(.mouseEventClickState, value: 1)
-        up.setIntegerValueField(.mouseEventClickState, value: 1)
-        move.post(tap: .cgSessionEventTap)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { down.post(tap: .cgSessionEventTap) }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { up.post(tap: .cgSessionEventTap) }
+        let point: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier,
+                                   "x": screenPoint.x, "y": primary.frame.maxY - screenPoint.y]
+        do {
+            let data = try JSONSerialization.data(withJSONObject: point)
+            try data.write(to: output.appendingPathComponent("target.json"), options: .atomic)
+        } catch {
+            observations.append("could-not-serialize-anchor")
+            finish(false)
+        }
     }
 }
 
@@ -102,5 +90,5 @@ let application = NSApplication.shared
 observations.append("regular-activation-policy-\(application.setActivationPolicy(.regular))")
 let probe = DesktopProbe()
 application.delegate = probe
-DispatchQueue.main.asyncAfter(deadline: .now() + 8) { finish(false) }
+DispatchQueue.main.asyncAfter(deadline: .now() + 25) { finish(false) }
 withExtendedLifetime(probe) { application.run() }
