@@ -2,8 +2,8 @@
 
 Status: implemented, not executed on Windows. Native acceptance remains unverified.
 
-The manual `Native Windows scratch cleanup qualification` workflow builds the
-exact dispatched source with the normal locked, headless production CLI command.
+The `Native Windows scratch cleanup qualification` workflow builds the exact
+qualification branch push or manually selected source with the normal locked, headless production CLI command.
 It does not run Rust tests, create a Rust harness, publish a release, or qualify
 the release-profile binary. Debug-only Windows stderr events observe the existing
 `TempDirGuard` retry and successful `remove_dir_all` after retry. The retry limits,

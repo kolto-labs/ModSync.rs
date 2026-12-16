@@ -1,9 +1,11 @@
 name: Native Windows scratch cleanup qualification
 on:
+  push:
+    branches: [cairo/modsync-windows-scratch-proof]
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Exact current workflow commit (40 lowercase hex characters)
+        description: Exact selected workflow commit (40 lowercase hex characters)
         required: true
         type: string
 permissions:
@@ -16,7 +18,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 75
     env:
-      SOURCE_SHA: ${{ inputs.source_sha }}
+      SOURCE_SHA: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
       CARGO_TERM_COLOR: never
     steps:
       - name: Admit exact workflow source
@@ -25,11 +27,11 @@ jobs:
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
           if ($env:SOURCE_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:SOURCE_SHA -cne $env:GITHUB_SHA -or $env:WORKFLOW_SHA -cne $env:GITHUB_SHA) {
-            throw 'Qualification must use the exact dispatched workflow source'
+            throw 'Qualification must use the exact selected workflow source'
           }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.source_sha }}
+          ref: ${{ github.event_name == 'push' && github.sha || inputs.source_sha }}
           persist-credentials: false
       - name: Record pending acceptance and install toolchain
         shell: pwsh
