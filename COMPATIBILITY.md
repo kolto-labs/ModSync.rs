@@ -38,6 +38,14 @@ Existing profiles retain their taskbar preference. Tray mode requires an
 explicit opt-in. Native Wayland, Windows and macOS retain the taskbar or Dock
 behavior in this version.
 
+## Configured SOCKS5 fallback
+
+Automatic acquisition considers the SOCKS5 fallback only when an operator
+configures its list URL. Stored transport history cannot authorize contacting
+proxy endpoints. An explicitly configured proxy pool checks its named endpoints
+before loading its fallback list. An available endpoint or an exhausted attempt
+budget ends selection.
+
 ## Acquisition identity and sharing fixes — 2026-12-08
 
 Metadata discovery uses only the selected transport's trackers. Nexus file/version
