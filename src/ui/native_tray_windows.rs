@@ -258,6 +258,9 @@ impl Native {
                     null(),
                 );
                 PostMessageW(hwnd, WM_NULL, 0, 0);
+                if chosen == 0 {
+                    Shell_NotifyIconW(NIM_SETFOCUS, &self.icon(hwnd));
+                }
                 chosen
             } else {
                 1
