@@ -1,11 +1,11 @@
 # Windows tray desktop preflight
 
-This branch-only manual job qualifies the hosted desktop environment for a later
+This branch-only job qualifies the hosted desktop environment for a later
 real Explorer tray attempt. It does not run ModSync, download a fixture, restart
 Explorer, or establish tray lifecycle acceptance. PR #27 source is unchanged.
 
 The job requires `windows-2025` x64 and the exact current commit of
-`cairo/windows-tray-preflight`. Dispatch admission binds the workflow SHA, supplied
+`cairo/windows-tray-preflight`. Admission binds the workflow SHA, supplied
 SHA, and checkout SHA. The probe additionally requires a clean tracked checkout
 and records its own script SHA-256, source commit, OS, architecture, runner image,
 workflow SHA, run ID and attempt. It uses Python's standard library and inbox
