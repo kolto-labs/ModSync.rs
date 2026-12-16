@@ -20,6 +20,12 @@ The manually dispatched `full` and `install` operations run the pinned retail gu
 their exact-executable checks, GUI and mod-packaged routes. Those guides
 require a matching retail installation for the executable-specific steps.
 
+A component that extracts an archive can also Copy or Move an exact top-level
+loose file. Give that file its own resource entry, enable its filename under
+`Files`, and set `ContentHashSHA256` to its digest. Installation checks the
+on-disk file against the digest during archive source validation. Archive names
+and executables retain their existing validation paths.
+
 ## Acquisition identity and sharing fixes — 2026-12-08
 
 Metadata discovery uses only the selected transport's trackers. Nexus file/version
