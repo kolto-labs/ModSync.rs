@@ -58,7 +58,7 @@ jobs:
       GAME: ${{ matrix.game }}
       MODE: ${{ matrix.mode }}
       PATCHER_ENGINE: ${{ matrix.patcher }}
-      KQ_REV: 0d35096c17f79f4cf5d0f2824d42ab18fc9d5cfe
+      KQ_REV: 2e58548f800f49bc641cde9259c8aa88c5eabd44
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -151,14 +151,14 @@ jobs:
           for path in sorted(root.glob("*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 4
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
           if receipts.keys() != expected:
               raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
           for game in games:
-              for field in ("guide_sha256", "archive_sha256", "baseline_manifest_sha256",
+              for field in ("guide_sha256", "archive_sha256", "loose_source_sha256", "baseline_manifest_sha256",
                             "installed_comparison_sha256"):
                   values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
                   if len(values) != 1:

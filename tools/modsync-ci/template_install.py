@@ -13,6 +13,8 @@ MODULE = "modules/study.mod"
 AREA = "atrium.are"
 AREA_COMMENT = "Sky Study patched area"
 ARCHIVE = "sky-study"
+LOOSE_NAME = "studyloose.txt"
+LOOSE_BYTES = b"Original Sky Study loose-file notice.\n"
 NOTICES = (
     ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
     ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
@@ -85,6 +87,8 @@ def make_mod(work: Path, original_area: bytes) -> tuple[Path, Path]:
             entry.external_attr = 0o100644 << 16
             bundle.writestr(entry, data)
 
+    loose = mods / LOOSE_NAME
+    loose.write_bytes(LOOSE_BYTES)
     guide = work / "guide.json"
     save_json(
         guide,
@@ -94,6 +98,12 @@ def make_mod(work: Path, original_area: bytes) -> tuple[Path, Path]:
                     "Guid": "9e6f7e1d-cb01-43b1-b140-7e2f60ea04c0",
                     "Name": "Sky Study camera and area",
                     "IsSelected": True,
+                    "ResourceRegistry": {
+                        f"https://example.invalid/{LOOSE_NAME}": {
+                            "Files": {LOOSE_NAME: True},
+                            "ContentHashSHA256": digest(loose),
+                        }
+                    },
                     "Instructions": [
                         {
                             "Action": "Extract",
@@ -107,6 +117,11 @@ def make_mod(work: Path, original_area: bytes) -> tuple[Path, Path]:
                             }
                             for action, name, _ in NOTICES
                         ),
+                        {
+                            "Action": "Copy",
+                            "Source": [f"<<modDirectory>>/{LOOSE_NAME}"],
+                            "Destination": "<<gameDirectory>>/override",
+                        },
                         {
                             "Action": "Patcher",
                             "Source": ["<<modDirectory>>/" + ARCHIVE],
@@ -304,11 +319,15 @@ def install(args: argparse.Namespace) -> None:
             raise ValueError(f"{action} installed unexpected bytes for {name}")
         if extracted.is_file() != (action == "Copy"):
             raise ValueError(f"{action} left unexpected source state for {name}")
+    if any(path.read_bytes() != LOOSE_BYTES for path in (
+            archive.parent / LOOSE_NAME, game / "override" / LOOSE_NAME)):
+        raise ValueError("copy of the pinned top-level loose file changed its contents")
     installed = game_manifest(game)
     expected_files = {
         **manifest,
         "override/" + TABLE: after_hash,
         MODULE: digest(module),
+        "override/" + LOOSE_NAME: hashlib.sha256(LOOSE_BYTES).hexdigest(),
         **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
     }
     if installed != expected_files:
@@ -319,13 +338,14 @@ def install(args: argparse.Namespace) -> None:
         {**installed, MODULE: module_content_hash(module)},
     )
     receipt = {
-        "schema_version": 3,
+        "schema_version": 4,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
         "status": "installed",
         "guide_sha256": digest(guide),
         "archive_sha256": digest(archive),
+        "loose_source_sha256": digest(archive.parent / LOOSE_NAME),
         "kq_sha256": digest(args.kq),
         "modsync_sha256": digest(args.modsync),
         "baseline_manifest_sha256": digest(work / "baseline-manifest.json"),
