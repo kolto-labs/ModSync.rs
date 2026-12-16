@@ -168,7 +168,7 @@ def visible_elements(elements, label):
             and item["width"] > 0 and item["height"] > 0]
 
 
-def prove_idle_tray(native, process, hwnd, output, receipt):
+def notification_target(native, process, output, receipt):
     until = time.monotonic() + 15
     icon_rect = None
     while time.monotonic() < until and process.poll() is None:
@@ -180,13 +180,6 @@ def prove_idle_tray(native, process, hwnd, output, receipt):
     require(icon_rect, "Explorer did not register the opted-in ModSync icon")
     receipt["tray_registration"] = {"callback_hwnd": callback, "icon_id": 1, "shell_rect": icon_rect}
     receipt["acceptance"]["explorer_icon_discovery"] = "registered"
-
-    # Minimize before opening overflow. Its popup may close on unrelated activation.
-    minimize = native.api("ShowWindow", W.BOOL, W.HWND, C.c_int)
-    iconic = native.api("IsIconic", W.BOOL, W.HWND)
-    minimize(hwnd, 6)
-    require(iconic(hwnd), "App did not enter the minimized state")
-    receipt["tray_minimized_before_click"] = True
 
     def notification_icons(elements):
         return [entry for entry in visible_elements(elements, "modsync")
@@ -223,14 +216,30 @@ def prove_idle_tray(native, process, hwnd, output, receipt):
     else:
         receipt["tray_icon_container"] = {"class": "Shell_TrayWnd", "hwnd": taskbar}
     require(len(targets) == 1, "Explorer did not expose one visible ModSync notification icon")
-    target = targets[0]
+    return taskbar, targets[0]
+
+
+def reopen_from_notification(native, process, hwnd, output, receipt):
+    taskbar, target = notification_target(native, process, output, receipt)
+    visible = native.api("IsWindowVisible", W.BOOL, W.HWND)
+    iconic = native.api("IsIconic", W.BOOL, W.HWND)
+    require(not visible(hwnd) or iconic(hwnd), "App was already visible and restored before tray click")
     receipt["tray_icon_click"] = native.click(taskbar, target, foreground=False)
     until = time.monotonic() + 10
     while time.monotonic() < until and process.poll() is None:
         if native.window(process.pid) == hwnd and not iconic(hwnd):
-            break
+            return
         time.sleep(0.2)
-    require(native.window(process.pid) == hwnd and not iconic(hwnd), "Native Explorer icon click did not restore ModSync")
+    raise RuntimeError("Native Explorer notification icon did not restore ModSync")
+
+
+def prove_idle_tray(native, process, hwnd, output, receipt):
+    minimize = native.api("ShowWindow", W.BOOL, W.HWND, C.c_int)
+    iconic = native.api("IsIconic", W.BOOL, W.HWND)
+    minimize(hwnd, 6)
+    require(iconic(hwnd), "App did not enter the minimized state")
+    receipt["tray_minimized_before_click"] = True
+    reopen_from_notification(native, process, hwnd, output, receipt)
     receipt["acceptance"]["explorer_icon_discovery"] = "visible"
     receipt["acceptance"]["tray_open_from_minimized"] = "verified"
     receipt["tray_reopened_screenshot"] = screenshot(output / "tray-reopened.png")
@@ -242,7 +251,7 @@ class Recording:
         self.path = output / "desktop.mp4"
         self.ready = threading.Event()
         self.process = subprocess.Popen([str(ffmpeg), "-y", "-f", "gdigrab", "-framerate", "5",
-            "-i", "desktop", "-t", "150", "-c:v", "libx264", "-preset", "ultrafast",
+            "-i", "desktop", "-t", "210", "-c:v", "libx264", "-preset", "ultrafast",
             "-crf", "23", "-pix_fmt", "yuv420p", "-progress", "pipe:1", str(self.path)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True)
         def progress():
@@ -274,6 +283,7 @@ class Recording:
 
 def run(args, receipt):
     require(sys.platform == "win32", "requires Windows x64")
+    require(not args.tray_transfer or args.tray_opt_in, "transfer proof requires tray opt-in")
     source(Path(__file__).resolve().parents[2], args.proof_sha)
     source(args.app_source, APP_SHA)
     binding = json.loads(args.build_receipt.read_text(encoding="utf-8-sig"))
@@ -290,9 +300,14 @@ def run(args, receipt):
         (private / name).mkdir()
     # First-run telemetry is deliberately absent: require a real GUI refusal.
     settings_file = settings / "settings.json"
-    write(settings_file, {"peerSharing": args.tray_opt_in, "peerKeepSharing": args.tray_opt_in,
-                          "peerCloseToTaskbar": args.tray_opt_in, "peerCloseToTray": args.tray_opt_in,
-                          "peerMode": "fallback" if args.tray_opt_in else "off"})
+    peer = {"peerSharing": args.tray_opt_in, "peerKeepSharing": args.tray_opt_in,
+            "peerCloseToTaskbar": args.tray_opt_in, "peerCloseToTray": args.tray_opt_in,
+            "peerMode": "fallback" if args.tray_opt_in else "off"}
+    if args.tray_transfer:
+        peer.update(peerUploadWhileDownloading=False, peerProxies=[], peerProxyListUrl=None,
+                    peerTrackerListUrl=[], peerTrackers=["http://127.0.0.1:1/announce"],
+                    peerExtraPeers=["127.0.0.1:1"])
+    write(settings_file, peer)
     receipt["settings_ownership"] = json.loads(powershell(r"""
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $owners = @()
@@ -314,6 +329,8 @@ foreach ($path in @($env:PROOF_SETTINGS, (Join-Path $env:PROOF_SETTINGS 'setting
                APPDATA=str(private / "appdata"), LOCALAPPDATA=str(private / "localappdata"),
                TEMP=str(private / "temp"), TMP=str(private / "temp"),
                GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="true")
+    if args.tray_transfer:
+        env.update(MODSYNC_ALLOW_LOOPBACK_P2P="1", MODSYNC_P2P_TRANSPORT="direct")
     rule = "ModSync-desktop-proof-" + uuid.uuid4().hex
     process, recording = None, None
     native = Native()
@@ -325,6 +342,10 @@ foreach ($path in @($env:PROOF_SETTINGS, (Join-Path $env:PROOF_SETTINGS 'setting
         with (args.output / "application.stdout.log").open("w") as stdout, \
              (args.output / "application.stderr.log").open("w") as stderr:
             argv = [str(args.binary), "gui", "--settings-dir", str(settings), "--allow-multiple-instances"]
+            if args.tray_transfer:
+                from windows_tray_transfer_probe import prepare_guide
+                fixture = prepare_guide(args.binary, private, env, settings)
+                argv += ["--input", str(fixture["guide"]), "--source-dir", str(fixture["archive"].parent)]
             receipt["argv"] = argv
             process = subprocess.Popen(argv, cwd=private, env=env, stdout=stdout, stderr=stderr)
             receipt["app_pid"] = process.pid
@@ -389,6 +410,9 @@ if ($loaded.Count -ne 1 -or $loaded[0].FileName -ine $env:PROOF_MESA_DLL) { thro
             if args.tray_opt_in:
                 receipt["acceptance"]["tray_settings"] = "fixture_opt_in"
                 prove_idle_tray(native, process, hwnd, args.output, receipt)
+            if args.tray_transfer:
+                from windows_tray_transfer_probe import active_close_and_open
+                active_close_and_open(native, process, hwnd, fixture, args.output, receipt)
             receipt["status"] = "passed"
     finally:
         # Keep recording through actual process teardown. Quit lifecycle is not claimed.
@@ -421,6 +445,7 @@ def main():
     parser.add_argument("--ffmpeg", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--tray-opt-in", action="store_true")
+    parser.add_argument("--tray-transfer", action="store_true")
     args = parser.parse_args()
     args.app_source, args.binary = args.app_source.resolve(), args.binary.resolve()
     if args.bind_build:
