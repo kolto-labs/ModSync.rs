@@ -147,6 +147,9 @@ def install_gui(args, work, game, guide, archive, log):
     toml_guide = work / "guide.toml"
     run_logged([args.modsync, "convert", guide, toml_guide], work / "convert.log")
     report = work / "gui-report.json"
+    backend = ["--patcher-engine", args.patcher_engine]
+    if args.patcher is not None:
+        backend += ["--patcher", args.patcher]
     run_logged(
         [
             sys.executable,
@@ -166,8 +169,7 @@ def install_gui(args, work, game, guide, archive, log):
             "--complete-guide",
             "--timeout",
             "180",
-            "--patcher-engine",
-            args.patcher_engine,
+            *backend,
         ],
         log,
     )
@@ -277,8 +279,6 @@ def main() -> None:
     args = parser.parse_args()
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
         parser.error("--patcher must be supplied exactly for the holo-patcher backend")
-    if args.mode == "gui" and args.patcher_engine != "ody-patcher":
-        parser.error("the GUI template lane requires the built-in OdyPatcher")
     args.kq = args.kq.resolve(strict=True)
     args.modsync = args.modsync.resolve(strict=True)
     if args.patcher is not None:
