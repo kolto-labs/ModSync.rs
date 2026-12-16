@@ -28,11 +28,11 @@ def prepare_guide(binary, private, env, settings):
     files = f'[Components.ResourceRegistry."{SHARED_URL}".Files]'
     metadata = "".join(f"{key} = {json.dumps(result[field])}\n"
                        for key, field in (("ContentHashSHA256", "sha256"),
-                                          ("Magnet", "magnet"), ("TorrentInfo", "torrentInfo")))
+                                          ("Magnet", "magnet"), ("TorrentInfo", "torrent_info")))
     original = guide.read_text(encoding="utf-8")
     require(original.count(files) == 1, "Fixture guide source table missing")
     guide.write_text(original.replace(files, table + metadata + "\n" + files), encoding="utf-8")
-    return {"guide": guide, "archive": archive, "sha256": expected, "info_hash": result.get("infoHash")}
+    return {"guide": guide, "archive": archive, "sha256": expected, "info_hash": result["info_hash"]}
 
 
 def close_with_keyboard(native, hwnd):
@@ -56,7 +56,8 @@ def close_with_keyboard(native, hwnd):
 
 
 def active_close_and_open(native, process, hwnd, fixture, output, receipt):
-    receipt["transfer_fixture"] = {"sha256": fixture["sha256"], "guide_sha256": sha(fixture["guide"])}
+    receipt["transfer_fixture"] = {"sha256": fixture["sha256"], "info_hash": fixture["info_hash"],
+                                   "guide_sha256": sha(fixture["guide"])}
     native.api("ShowWindow", W.BOOL, W.HWND, C.c_int)(hwnd, 3)
     until = time.monotonic() + 32
     nav_clicks = set()
