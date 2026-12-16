@@ -2072,6 +2072,22 @@ impl App {
                     serde_json::json!(settings.keep_sharing),
                 ));
             }
+            if settings.keep_sharing
+                && ui
+                    .add_enabled(
+                        self.peer_view.receiver.is_none(),
+                        egui::Checkbox::new(
+                            &mut settings.close_to_taskbar,
+                            "Minimize to taskbar on close while active",
+                        ),
+                    )
+                    .changed()
+            {
+                changes.push((
+                    "peerCloseToTaskbar".to_owned(),
+                    serde_json::json!(settings.close_to_taskbar),
+                ));
+            }
             if !changes.is_empty() {
                 self.request_peer_settings(changes);
             }
@@ -5186,7 +5202,27 @@ impl eframe::App for App {
                 && self.peer_view.receiver.is_none())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if !self.sharing.closing {
+            let only_background_sharing = !self.sharing.closing
+                && !self.sharing.closed()
+                && self
+                    .peer_view
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.keep_sharing && s.close_to_taskbar)
+                && self.automation.is_none()
+                && self.resource_watch.closed()
+                && !self.selection_panel.busy()
+                && self.standalone.closed()
+                && self.maintenance.closed()
+                && self.protocol_load.closed()
+                && self.editor.settled()
+                && self.shell.settled()
+                && self.desktop.closed()
+                && self.receiver.is_none()
+                && self.peer_view.receiver.is_none();
+            if only_background_sharing {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else if !self.sharing.closing {
                 self.sharing.close_confirm = true;
             }
         }

@@ -497,7 +497,7 @@ async fn direct_session_configured(
                 ..Default::default()
             }),
             concurrent_init_limit,
-            ipv4_only: true,
+            ipv4_only: false,
             persistence: None,
             fastresume: false,
             trackers: trackers
@@ -842,6 +842,9 @@ pub struct PeerSettings {
     pub sharing: bool,
     /// `peerKeepSharing`: share finished, verified downloads. Default on.
     pub keep_sharing: bool,
+    /// `peerCloseToTaskbar`: minimize to taskbar on window close while background
+    /// transfers are active. Default on.
+    pub close_to_taskbar: bool,
     /// `peerUploadWhileDownloading`: upload pieces during a peer download.
     /// Default on.
     pub upload_while_downloading: bool,
@@ -866,6 +869,7 @@ impl Default for PeerSettings {
         Self {
             sharing: true,
             keep_sharing: true,
+            close_to_taskbar: true,
             upload_while_downloading: true,
             upload_kibps: DEFAULT_UPLOAD_KIBPS,
             mode: PeerMode::Fallback,
@@ -959,6 +963,9 @@ impl PeerSettings {
                     *enabled = false;
                 }
             }
+        }
+        if let Some(v) = get("peerCloseToTaskbar").and_then(|v| v.as_bool()) {
+            out.close_to_taskbar = v;
         }
         if let Some(v) = get("peerUploadWhileDownloading").and_then(|v| v.as_bool()) {
             out.upload_while_downloading = v;
@@ -4398,7 +4405,7 @@ async fn outbound_clearnet_session(
                 peer_opts: Some(clearnet_peer_options()),
             }),
             concurrent_init_limit,
-            ipv4_only: true,
+            ipv4_only: false,
             persistence: None,
             fastresume: false,
             blocklist_url: None,

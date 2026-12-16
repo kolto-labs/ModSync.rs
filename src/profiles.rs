@@ -836,7 +836,11 @@ impl SettingsFile {
                 ensure!(
                     matches!(
                         key.as_str(),
-                        "peerSharing" | "peerKeepSharing" | "peerMode" | "peerUploadKiBps"
+                        "peerSharing"
+                            | "peerKeepSharing"
+                            | "peerCloseToTaskbar"
+                            | "peerMode"
+                            | "peerUploadKiBps"
                     ),
                     "Unsupported peer setting"
                 );

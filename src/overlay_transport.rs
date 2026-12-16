@@ -664,7 +664,7 @@ fn ensure_sam_port(netdb_dir: Option<PathBuf>) -> Result<u16> {
                         ntcp2: Some(Ntcp2Config {
                             ipv4: true,
                             ipv4_host: None,
-                            ipv6: false,
+                            ipv6: true,
                             ipv6_host: None,
                             iv,
                             key: ntcp_key,
