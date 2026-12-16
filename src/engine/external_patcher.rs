@@ -267,12 +267,18 @@ impl Engine {
                     "noChildStarted": receipt.no_child_started,
                 });
                 if operator_holo {
-                    operator_log = Some(self.record_operator_holo(receipt, base, emit).and_then(
-                        |receipt| {
+                    operator_log = Some(
+                        self.record_operator_holo(
+                            receipt,
+                            base,
+                            quiescence.is_ok() && receipt.process_group_quiescent,
+                            emit,
+                        )
+                        .and_then(|receipt| {
                             request["operatorReceiptPath"] = serde_json::to_value(&receipt.path)?;
                             receipt.install_log()
-                        },
-                    ));
+                        }),
+                    );
                 } else {
                     request["processReceipt"]["stdout"] = receipt.stdout.as_str().into();
                     request["processReceipt"]["stderr"] = receipt.stderr.as_str().into();

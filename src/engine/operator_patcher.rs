@@ -42,6 +42,7 @@ impl Engine {
         &self,
         receipt: &CommandReceipt,
         staged: &Path,
+        writer_quiescent: bool,
         emit: &mut impl FnMut(Event),
     ) -> Result<HoloReceipt> {
         let redact = |text: &str| {
@@ -58,7 +59,7 @@ impl Engine {
         let stdout = redact(&receipt.stdout);
         let stderr = redact(&receipt.stderr);
         let mut source = None;
-        let log = if receipt.process_group_quiescent {
+        let log = if writer_quiescent {
             read_patcher_install_log(staged).and_then(|file| {
                 if let Some((_, text)) = file {
                     source = Some("file");
@@ -94,6 +95,7 @@ impl Engine {
                 "HoloPatcher install log requires verified process settlement"
             ))
         };
+        let log = log.map_err(|error| anyhow::anyhow!("{}", redact(&format!("{error:#}"))));
         let path = recovery::state_dir(&self.settings.roots)
             .join(format!("holopatcher-{}.json", uuid::Uuid::new_v4()));
         recovery::atomic_write(
@@ -107,12 +109,13 @@ impl Engine {
                 "cancelled": receipt.cancelled,
                 "failure": receipt.failure.as_deref().map(redact),
                 "processGroupQuiescent": receipt.process_group_quiescent,
+                "writerQuiescenceVerified": writer_quiescent,
                 "noChildStarted": receipt.no_child_started,
                 "stdout": stdout,
                 "stderr": stderr,
                 "installLogSource": source,
                 "installLog": log.as_ref().ok(),
-                "installLogError": log.as_ref().err().map(|error| redact(&format!("{error:#}"))),
+                "installLogError": log.as_ref().err().map(ToString::to_string),
             }))?,
         )?;
         crate::checkpoint::sync_recovery_directory(

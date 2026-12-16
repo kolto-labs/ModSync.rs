@@ -5320,7 +5320,14 @@ impl Engine {
                 receipt
                     .as_ref()
                     .zip(patcher_data.as_deref())
-                    .map(|(receipt, data)| self.record_operator_holo(receipt, data, emit))
+                    .map(|(receipt, data)| {
+                        self.record_operator_holo(
+                            receipt,
+                            data,
+                            receipt.process_group_quiescent,
+                            emit,
+                        )
+                    })
                     .transpose()?
             } else {
                 None
