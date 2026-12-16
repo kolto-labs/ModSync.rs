@@ -249,7 +249,7 @@ impl Engine {
             ),
         });
         session.mark_submitted();
-        let result = self.run_external_command(command);
+        let result = self.run_external_command(command, operator_holo);
         let quiescence = session.finish(
             result
                 .as_ref()

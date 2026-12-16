@@ -5293,7 +5293,8 @@ impl Engine {
                 if let Some(session) = &mut runner_session {
                     session.mark_submitted();
                 }
-                let result = self.run_external_command(command);
+                let bounded_output = i.action == "Patcher" && self.has_operator_holo();
+                let result = self.run_external_command(command, bounded_output);
                 if let Some(session) = &mut runner_session {
                     session.finish(result.as_ref().is_ok_and(|receipt| {
                         receipt.no_child_started || receipt.process_group_quiescent
