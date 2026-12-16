@@ -1,5 +1,5 @@
-# Event defaults: quick branch pushes, full PRs, template dispatches, exhaustive release candidates.
-# Fork PRs receive credential-free contracts; full coverage never receives fork secrets.
+# Branch pushes run quick checks. Same-repository PRs run the original templates.
+# Retail-guide installations run only by manual dispatch.
 # Eligible independent jobs continue after failure; result reconciles all required lane states.
 name: Engine full-run CI
 on:
@@ -39,21 +39,19 @@ env:
      "release_branch_prefixes":["release/","release-please--"],"release_labels":["release","release-candidate"]}
 permissions: {contents: read, actions: read}
 concurrency:
-  group: fullrun-${{ github.event_name == 'push' && 'quick' || inputs.operation == 'template' && 'template' || 'installation' }}-${{ github.head_ref || github.ref_name }}
+  group: fullrun-${{ github.event_name == 'push' && 'quick' || github.event_name == 'pull_request' && 'pr' || inputs.operation || 'template' }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
   template_install:
     name: template-${{ matrix.game }}-${{ matrix.mode }}-${{ matrix.patcher }}
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.operation == 'template') ||
-      (github.event_name == 'pull_request' && github.event.pull_request.draft &&
-       github.event.pull_request.head.repo.full_name == github.repository)
+    needs: plan
+    if: needs.plan.outputs.operation == 'template'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        game: ${{ fromJSON(inputs.game == 'k1' && '["k1"]' || inputs.game == 'k2' && '["k2"]' || '["k1","k2"]') }}
+        game: ${{ fromJSON(needs.plan.outputs.games) }}
         patcher: [ody-patcher, holo-patcher]
         mode: [cli, gui]
     env:
@@ -64,6 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.95.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
@@ -169,10 +168,6 @@ jobs:
 
   plan:
     name: ${{ github.event_name == 'push' && 'Quick branch checks' || 'Plan requested coverage' }}
-    if: >-
-      inputs.operation != 'template' &&
-      !(github.event_name == 'pull_request' && github.event.pull_request.draft &&
-        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
@@ -208,8 +203,9 @@ jobs:
         run: python tools/modsync-ci/fullrun_contract.py plan --output "$RUNNER_TEMP/fullrun-plan.json"
       - name: Select execution runner (self-hosted if configured, else GitHub-hosted)
         id: runner_route
+        if: steps.request.outputs.operation == 'full' || steps.request.outputs.operation == 'install'
         env:
-          SELF_HOSTED_LABELS: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || vars.FULLRUN_SELF_HOSTED_LABELS }}
+          SELF_HOSTED_LABELS: ${{ vars.FULLRUN_SELF_HOSTED_LABELS }}
         run: |
           python - <<'PYROUTE'
           import json, os
@@ -289,6 +285,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
@@ -838,11 +835,9 @@ jobs:
 
   result:
     name: ${{ github.event_name == 'pull_request' && 'PR installation gate' || github.event_name == 'push' && 'Branch installation result' || 'Manual requested-scope result' }}
-    needs: [plan, toolkit, lint, production, acquire, install, comparison]
+    needs: [plan, toolkit, lint, template_install, template_comparison, production, acquire, install, comparison]
     if: >-
-      always() && inputs.operation != 'template' &&
-      !(github.event_name == 'pull_request' && github.event.pull_request.draft &&
-        github.event.pull_request.head.repo.full_name == github.repository) &&
+      always() &&
       (needs.plan.result != 'success' || needs.plan.outputs.install_profile != 'quick' ||
        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
     runs-on: ubuntu-24.04

@@ -21,34 +21,36 @@ All counterpart revisions must be 40 lowercase hexadecimal characters. Update th
 
 ## Entry points and composition
 
-`Engine full-run CI` is the operator entry point. Every branch push runs the quick plan, Python syntax/configuration checks and workflow lint in a job with a two-minute timeout; it does not acquire inputs, build the application or install games. Same-repository PRs request the full pipeline against the exact PR head. Fork PRs cannot enter private installation stages; the separate `PR tooling contracts (no installation coverage)` workflow supplies credential-free tooling checks.
+`Engine full-run CI` runs quick syntax, configuration and workflow checks on
+branch pushes. Same-repository pull requests, including release candidates, run
+the original KotOR I and II installation matrix against the exact PR head.
+The matrix uses a pinned Cargo install of `kq`, the ModSync CLI and desktop
+wizard, and both OdyPatcher and native HoloPatcher. The final PR gate requires
+the tooling and Rust checks, every template lane, and the comparison of the
+baseline and installed tree receipts. Fork PRs run the credential-free checks.
 
-Defaults live in `FULLRUN_DEFAULTS` in `.github/workflows/fullrun.yml`, without required policy variables. Ordinary trusted PRs use **Full** with **cache-first**. A PR targeting `main` or `master`, whose head starts with `release/` or `release-please--`, or carrying `release` or `release-candidate` is a release candidate: it requires **Exhaustive** with **refresh**, including downloader-attempt evidence. Those release requirements cannot be downgraded by dispatch inputs. This is a PR gate, not a release-publication trigger.
+Manual dispatch supports these operations:
 
-Manual dispatch defaults to operation `full`, profile **Minimal**, download mode **cache-first**, both games and both CLI/GUI routes. Profile and operation are separate: operation `full` composes the pipeline; profile **Full** defines its selected mods. Full/install scopes build each requested application mode once inside the same workflow run, then verify and reuse those exact binaries across patcher backends. Quick checks do not compile the application. Standalone manual production builds remain optional. Dispatch can select:
+| Operation | Coverage |
+| --- | --- |
+| `template` (default) | Generate both game roots, install and verify the original guide, and compare the CLI and desktop results with both patchers. Choose a single edition with `game`. |
+| `check` | Run tooling and Rust checks. |
+| `full` or `install` | Acquire the pinned retail guide inputs and run the selected retail installation lanes and comparisons. Choose `game`, `mode`, and `install_profile`. The default retail profile is `full`. |
 
-| operation | Required stages | Side effects |
-| --- | --- | --- |
-| check | Plan + tooling | Public contract-only plan/verdict |
-| full | Plan + tooling + application builds + games + archives + install matrix + six-way comparisons + P2P device proof | Explicitly admitted acquisition/install; optional producer cache writes |
-| games | Plan + tooling + baseline preparation/verification | Optional verified sealed-cache and encrypted-backup publication |
-| archives | Plan + tooling + archive preparation | Optional bounded public-mod cache save |
-| install | Plan + tooling + application builds + requested install lanes and comparisons | Consume existing verified game/archive inputs; game/archive producers skipped |
-| seed | Plan + tooling + reviewed staged import | Dry-run by default; explicit import uses the seed environment |
-| retain-inputs | Plan + tooling + verified K1 auxiliary retention | Explicit ciphertext publication and independent restore verification; no game installation |
-| p2p | Plan + tooling + production two-device seeding | Isolated device-to-device transfer, wrong-hash rejection and reverse seeding through ModSync |
+Set `install_profile=exhaustive` for release qualification against the retail
+guides. The template gate exercises the original guide's file operations,
+2DA and module GFF edits, and UI install flow. Retail executable and
+mod-packaged cases require a matching retail baseline.
 
-Select K1/TSL/both and CLI/GUI/both. Install matrices use `fail-fast: false`; valid lanes still attempt recovery when another producer/lane fails. Each selected game has independent six-way comparison reporting, so a failure in the other game cannot suppress its evidence. The final collector requires every job in the requested scope to succeed and preserves a failed verdict. Skipped, cancelled, absent and incomplete required work fails that scope. Nonproducer operations ignore the shared producer-write checkbox.
-
-Cancellation has separate `quick`, `installation` and explicit `retention` scopes per branch. A quick push cannot cancel the same commit's required PR installation; newer runs still cancel older runs within their own scope (`cancel-in-progress: true`).
-
-The stage workflows are reusable **inside this repository**. The operator entry point can run each stage separately without duplicating its implementation. Branch pushes run only the quick path; a manual `check` remains available. `seed` is intentionally skipped during `full`: staged import is an explicit separate operation. There are no periodic downloads or release publication. The mod-builds variant retains its own event policy independently.
-
-### Peer seeding and archive import
+Quick pushes, PRs and each manual operation use separate concurrency groups
+per branch. A new run replaces older runs in its own group.
 
 ## Configuration and credentials
 
 ### Minimum setup
+
+Template and check runs need no game-store or artifact credentials. The
+settings below concern retail qualification and historical artifact tooling.
 
 1. **Quick checks, fork tooling contracts, standalone `archives` / `seed`, standalone `production-build`, and `p2p` device proof:** no custom secrets or variables are required. If diagnostics keys are unset, private evidence retention skips cleanly with a notice instead of uploading unencrypted data or failing the job. Standalone production builds (`production-build.yml`) and comparison manifest transfers (`fullrun-compare.yml`) fall back to unsealed SHA-256-verified bundles bound to GitHub API ZIP digests when `CACHE_ENCRYPTION_KEY` is unset.
 2. **Game acquisition and full/install runs (`games`, `install`, `full`, `retain-inputs`):** expose `CACHE_ENCRYPTION_KEY` (at least 32 bytes) through [Actions secrets](https://github.com/bodencrouch/ModSync.rs/settings/secrets/actions). Existing encrypted games and archive packs require their original matching key; a new key cannot unlock them.

@@ -14,7 +14,13 @@ import sys
 from seal import MIN_KEY_BYTES, validate_recipient
 import fullrun_guide_choices
 
-OPERATIONS = ("check", "full", "install")
+OPERATION_CLAIMS = {
+    "check": "workflow-contract-only",
+    "template": "original-template-installation",
+    "full": "single-lane-installation",
+    "install": "single-lane-installation",
+}
+OPERATIONS = tuple(OPERATION_CLAIMS)
 SHA = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 HERE = Path(__file__).resolve().parent
@@ -73,9 +79,13 @@ def plan(config, execution_repository, own_sha, counterpart_sha="", operation="c
         raise ValueError("unsupported operation, game or mode")
     if type(write_cache) is not bool:
         raise ValueError("write_cache must be boolean")
-    if (event != "workflow_dispatch" and operation != "check"
-            and not (config["role"] == "engine" and (event == "push" or (event == "pull_request" and trusted_pull_request)))):
-        raise ValueError("full-run operations require an owned branch, a same-repository PR, or manual dispatch")
+    if operation in ("full", "install") and event != "workflow_dispatch":
+        raise ValueError("retail installation requires manual dispatch")
+    if operation == "template" and not (event == "workflow_dispatch" or (
+            event == "pull_request" and trusted_pull_request and config["role"] == "engine")):
+        raise ValueError("template installation requires a same-repository engine PR or manual dispatch")
+    if operation == "template":
+        mode = "both"
     if config["role"] == "engine":
         if engine_repo.lower() != owner.lower():
             raise ValueError("engine variant must test its own commit")
@@ -90,7 +100,7 @@ def plan(config, execution_repository, own_sha, counterpart_sha="", operation="c
         "guide_repository": guide_repo, "guide_sha": guide_sha,
         "operation": operation, "games": ["k1", "k2"] if game == "both" else [game],
         "modes": ["cli", "gui"] if mode == "both" else [mode],
-        "claim": "workflow-contract-only" if operation == "check" else "single-lane-installation",
+        "claim": OPERATION_CLAIMS[operation],
         "cross_lane_parity": "unverified",
     }
     canonical = json.dumps(result, sort_keys=True, separators=(",", ":")).encode()
@@ -242,11 +252,12 @@ def require_complete(report, mode, expected_guide_sha256=None, install_profile=N
 def aggregate(operation, results, require_comparison=False, require_production=False, require_lint=False,
               require_acquire=False):
     required = {"check": ("plan", "toolkit"),
+                "template": ("plan", "toolkit", "lint", "template_install", "template_comparison"),
                 "full": ("plan", "toolkit", "install"),
                 "install": ("plan", "toolkit", "install")}
     if operation not in required or not isinstance(results, dict):
         raise ValueError("unknown requested coverage")
-    if require_lint:
+    if require_lint and "lint" not in required[operation]:
         required[operation] += ("lint",)
     if require_comparison:
         required[operation] += ("comparison",)
@@ -263,7 +274,7 @@ def aggregate(operation, results, require_comparison=False, require_production=F
     if missing:
         raise ValueError("required jobs missing, skipped, cancelled or failed: " + ", ".join(missing))
     return {"operation": operation, "status": "passed", "required_jobs": list(required[operation]),
-            "cross_lane_parity": "compared" if require_comparison else "unverified"}
+            "cross_lane_parity": "compared" if operation == "template" or require_comparison else "unverified"}
 
 
 def require_stage_credentials(stage):
@@ -352,14 +363,15 @@ def main(argv=None):
             policy = workflow_policy(event, payload,
                 json.loads(os.environ.get("FULLRUN_DEFAULTS", "{}")),
                 os.environ.get("REQUEST_INSTALL_PROFILE", ""))
-            operation = os.environ.get("REQUEST_OPERATION") or ("check" if policy["install_profile"] == "quick" else "full")
+            default_operation = "template" if trusted_pull or event == "workflow_dispatch" else "check"
+            operation = os.environ.get("REQUEST_OPERATION") or default_operation
             value = plan(json.loads(Path(args.config).read_text()), os.environ["GITHUB_REPOSITORY"],
                          own_sha, os.environ.get("REQUEST_COUNTERPART_SHA", ""),
                          operation, os.environ.get("REQUEST_GAME", "both"),
                          os.environ.get("REQUEST_MODE", "both"), False, event, trusted_pull)
             value.update(policy)
-            value["claim"] = ("workflow-contract-only" if operation == "check" else
-                              policy["install_profile"] + "-installation")
+            if operation in ("full", "install"):
+                value["claim"] = policy["install_profile"] + "-installation"
             value.pop("plan_id", None)
             value["plan_id"] = hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
             emit_outputs(value)
