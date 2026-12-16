@@ -845,6 +845,8 @@ pub struct PeerSettings {
     /// `peerCloseToTaskbar`: minimize to taskbar on window close while background
     /// transfers are active. Default on.
     pub close_to_taskbar: bool,
+    /// Explicit opt-in to the native desktop sharing menu.
+    pub close_to_tray: bool,
     /// `peerUploadWhileDownloading`: upload pieces during a peer download.
     /// Default on.
     pub upload_while_downloading: bool,
@@ -870,6 +872,7 @@ impl Default for PeerSettings {
             sharing: true,
             keep_sharing: true,
             close_to_taskbar: true,
+            close_to_tray: false,
             upload_while_downloading: true,
             upload_kibps: DEFAULT_UPLOAD_KIBPS,
             mode: PeerMode::Fallback,
@@ -967,6 +970,7 @@ impl PeerSettings {
         if let Some(v) = get("peerCloseToTaskbar").and_then(|v| v.as_bool()) {
             out.close_to_taskbar = v;
         }
+        out.close_to_tray = get("peerCloseToTray").and_then(|v| v.as_bool()) == Some(true);
         if let Some(v) = get("peerUploadWhileDownloading").and_then(|v| v.as_bool()) {
             out.upload_while_downloading = v;
         }

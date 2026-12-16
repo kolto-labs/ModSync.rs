@@ -13,7 +13,7 @@ required-features = ["desktop"]
 
 [features]
 default = ["desktop"]
-desktop = ["dep:eframe", "dep:rfd", "dep:pulldown-cmark"]
+desktop = ["dep:eframe", "dep:rfd", "dep:pulldown-cmark", "dep:ksni", "dep:raw-window-handle", "dep:x11rb", "dep:zbus"]
 
 [dependencies]
 anyhow = "1"
@@ -63,6 +63,12 @@ futures = "0.3"
 icu_normalizer = "2"
 libloading = "=0.8.9"
 pulldown-cmark = { version = "=0.13.4", default-features = false, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", optional = true, default-features = false, features = ["blocking-api", "tokio"] }
+ksni = { version = "=0.3.3", features = ["blocking"], optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+x11rb = { version = "0.13", optional = true }
 
 [profile.dev]
 debug = 0

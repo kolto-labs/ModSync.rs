@@ -1,5 +1,17 @@
 # Compatibility and proof boundaries
 
+## Desktop sharing controls
+
+On Linux X11 or XWayland, **Use the system tray while sharing** enables a
+StatusNotifier item on desktops with a registered host. Its menu shows current
+sharing status and provides Open, Pause, Resume and Quit. Closing during an
+eligible transfer hides the window. Losing the tray host restores it. Protected
+jobs and unsaved changes require confirmation before quitting.
+
+Existing profiles retain their taskbar preference. Tray mode requires an
+explicit opt-in. Native Wayland, Windows and macOS retain the taskbar or Dock
+behavior in this version.
+
 ## Acquisition identity and sharing fixes — 2026-12-08
 
 Metadata discovery uses only the selected transport's trackers. Nexus file/version
