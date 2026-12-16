@@ -54,7 +54,10 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(main["jobs"]["comparison"]["strategy"]["fail-fast"], "false")
         gate = main["jobs"]["result"]
         self.assertIn("always()", gate["if"])
-        self.assertEqual(set(gate["needs"]), {"plan", "toolkit", "lint", "production", "acquire", "install", "comparison"})
+        self.assertEqual(set(gate["needs"]), {
+            "plan", "toolkit", "lint", "template_install", "template_comparison",
+            "production", "acquire", "install", "comparison",
+        })
         collector = next(step for step in gate["steps"] if "NEEDS_JSON" in step.get("env", {}))
         self.assertIn("REQUIRE_COMPARISON", collector["env"])
         self.assertIn("REQUIRE_PRODUCTION", collector["env"])
@@ -136,12 +139,20 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(defaults["workflow_dispatch"], "full")
         self.assertEqual(main["on"]["workflow_dispatch"]["inputs"]["install_profile"]["default"], "full")
         self.assertIn("!= 'quick'", main["jobs"]["lint"]["if"])
+        template = main["jobs"]["template_install"]
+        self.assertEqual(template["needs"], "plan")
+        self.assertEqual(template["if"], "needs.plan.outputs.operation == 'template'")
+        self.assertEqual(template["strategy"]["matrix"]["game"], "${{ fromJSON(needs.plan.outputs.games) }}")
+        self.assertRegex(template["env"]["KQ_REV"], r"^[0-9a-f]{40}$")
+        self.assertEqual(main["jobs"]["template_comparison"]["needs"], "template_install")
         for event, head_repo, requested, base, expected, profile in (
                 ("push", None, "", "feature", "check", "quick"),
-                ("pull_request", None, "", "feature", "full", "full"),
-                ("pull_request", None, "", "main", "full", "full"),
-                ("pull_request", None, "", "release/v1", "full", "full"),
+                ("pull_request", None, "", "feature", "template", "full"),
+                ("pull_request", None, "", "main", "template", "full"),
+                ("pull_request", None, "", "release/v1", "template", "full"),
                 ("pull_request", "fork/ModSync.rs", "", "feature", "check", "quick"),
+                ("workflow_dispatch", None, "", "feature", "template", "full"),
+                ("workflow_dispatch", None, "template", "feature", "template", "full"),
                 ("workflow_dispatch", None, "full", "feature", "full", "full"),
                 ("workflow_dispatch", None, "install", "feature", "install", "full"),
                 ("workflow_dispatch", None, "check", "feature", "check", "full")):
@@ -174,6 +185,9 @@ class WorkflowGraph(unittest.TestCase):
                 plan = json.loads(output.read_text())
                 self.assertEqual((plan["operation"], plan["install_profile"]), (expected, profile))
                 self.assertEqual(plan["engine_sha"], ("b" if event == "pull_request" else "a") * 40)
+                if expected == "template":
+                    self.assertEqual(plan["claim"], "original-template-installation")
+                    self.assertEqual(plan["modes"], ["cli", "gui"])
                 self.assertFalse(plan["release_candidate"])
                 for key in ("ARTIFACT_SEAL_KEY", "DIAGNOSTICS_ENCRYPTION_KEY"):
                     self.assertNotIn(key, env, "planning must not gate independent stages on private keys")

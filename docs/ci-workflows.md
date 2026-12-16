@@ -6,7 +6,7 @@ Every workflow in `.github/workflows`, what starts it, and what each job does in
 
 | Workflow | File | Started by | Purpose |
 | --- | --- | --- | --- |
-| Engine full-run CI | `fullrun.yml` | push, pull request, manual run | Entry point. Plans coverage (`quick` on push, `full` default on PR/dispatch, `exhaustive` on release candidates, credential-free `check` on fork PRs), runs tooling and Rust lint/build gates, triggers production builds, executes the 12-lane install matrix and per-game comparisons, and reconciles the final verdict. |
+| Engine full-run CI | `fullrun.yml` | push, pull request, manual run | Runs quick checks on pushes, the original K1/K2 template matrix on same-repository pull requests and default dispatches, and the retail matrix on explicit `full` or `install` dispatches. |
 | Exact-head production application builds | `production-build.yml` | called by `fullrun.yml`, manual run | Builds the CLI and GUI release binaries from the exact commit under test in a clean environment. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |
 | Pages | `pages.yml` | push to `main` (`site/**`), manual run | Validates `site/` links, binds `site/assets/site.js` to the current repository, and deploys to GitHub Pages. |
@@ -49,9 +49,13 @@ Waits for: `plan`. Runs when `install_profile != 'quick'` or on fork pull reques
 10. Windows cross-check headers
 11. Run `cargo clippy` for `x86_64-pc-windows-gnu` (CLI and GUI)
 
+### Jobs `template_install` and `template_comparison`
+
+The template matrix installs `kq` from a pinned Git revision with Cargo and generates both original Odyssey installations. It runs ModSync's CLI and desktop wizard with OdyPatcher and HoloPatcher. The comparison checks the per-edition baseline and installed tree receipts across all selected lanes. Manual template dispatch can select one edition.
+
 ### Job `production`
 
-Waits for: `plan`. Calls `.github/workflows/production-build.yml` when `install_profile != 'quick'` and `operation` is `full` or `install`.
+Waits for: `plan`. Calls `.github/workflows/production-build.yml` for manually dispatched retail `full` and `install` operations.
 
 ### Job `install`
 
@@ -87,7 +91,7 @@ Waits for: `plan`, `install`. Matrix over `games`.
 
 ### Job `result`
 
-Waits for: `plan`, `toolkit`, `lint`, `production`, `install`, `comparison`.
+Waits for the template and retail job groups and requires the results for the requested scope. A skipped or failed template lane or comparison fails the PR gate.
 
 1. Checkout owned CI
 2. Fail on every required missing, incomplete, cancelled or failed result

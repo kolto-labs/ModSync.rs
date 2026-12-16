@@ -1,20 +1,20 @@
-# Event defaults: quick branch pushes, full PRs/dispatches, exhaustive release candidates.
-# Fork PRs receive credential-free contracts; full coverage never receives fork secrets.
+# Branch pushes run quick checks. Same-repository PRs run the original templates.
+# Retail-guide installations run only by manual dispatch.
 # Eligible independent jobs continue after failure; result reconciles all required lane states.
 name: Engine full-run CI
 on:
   push:
   pull_request:
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
   workflow_dispatch:
     inputs:
       operation:
         description: Pipeline scope
         type: choice
-        options: [full, check, install]
-        default: full
+        options: [template, full, check, install]
+        default: template
       install_profile:
-        description: Installation coverage
+        description: Retail guide installation coverage
         type: choice
         options: [minimal, full, exhaustive]
         default: full
@@ -29,7 +29,7 @@ on:
         default: both
       mode:
         type: choice
-        description: Requested Rust application route
+        description: Rust application route for retail guide installs
         options: [cli, gui, both]
         default: cli
 env:
@@ -39,9 +39,133 @@ env:
      "release_branch_prefixes":["release/","release-please--"],"release_labels":["release","release-candidate"]}
 permissions: {contents: read, actions: read}
 concurrency:
-  group: fullrun-${{ github.event_name == 'push' && 'quick' || 'installation' }}-${{ github.head_ref || github.ref_name }}
+  group: fullrun-${{ github.event_name == 'push' && 'quick' || github.event_name == 'pull_request' && 'pr' || inputs.operation || 'template' }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  template_install:
+    name: template-${{ matrix.game }}-${{ matrix.mode }}-${{ matrix.patcher }}
+    needs: plan
+    if: needs.plan.outputs.operation == 'template'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.plan.outputs.games) }}
+        patcher: [ody-patcher, holo-patcher]
+        mode: [cli, gui]
+    env:
+      GAME: ${{ matrix.game }}
+      MODE: ${{ matrix.mode }}
+      PATCHER_ENGINE: ${{ matrix.patcher }}
+      KQ_REV: 0d35096c17f79f4cf5d0f2824d42ab18fc9d5cfe
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: fullrun-template-${{ matrix.mode }}
+      - name: Install the pinned Odyssey template generator
+        run: |
+          cargo install --git https://github.com/kolto-labs/kotor-mcp \
+            --rev "$KQ_REV" --locked --root "$RUNNER_TEMP/kq" kq-cli
+          "$RUNNER_TEMP/kq/bin/kq" init-game --help
+      - name: Prepare the native desktop environment
+        if: matrix.mode == 'gui'
+        run: |
+          apt_opts=(-o Acquire::Retries=3
+                    -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                    -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install --no-install-recommends -y \
+            xvfb xauth tesseract-ocr libgl1-mesa-dri libxkbcommon-x11-0
+      - name: Build production ModSync
+        run: |
+          features=()
+          if [[ "$MODE" == cli ]]; then features+=(--no-default-features); fi
+          cargo build --locked --lib --bin modsync "${features[@]}"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: matrix.patcher == 'holo-patcher'
+        with: {python-version: '3.12'}
+      - name: Prepare the pinned HoloPatcher backend
+        if: matrix.patcher == 'holo-patcher'
+        run: |
+          python3 -m pip install --disable-pip-version-check --no-cache-dir -q \
+            loggerplus==0.1.3 ply==3.11 charset-normalizer==3.5.2 defusedxml==0.7.1
+          python3 tools/modsync-ci/bootstrap_holopatcher.py \
+            --directory "$RUNNER_TEMP/holopatcher-resources" \
+            --logs "$RUNNER_TEMP/holopatcher-bootstrap"
+      - name: Install and verify the original guide
+        shell: bash
+        run: |
+          set -euo pipefail
+          backend=()
+          if [[ "$PATCHER_ENGINE" == holo-patcher ]]; then
+            backend+=(--patcher "$RUNNER_TEMP/holopatcher-resources")
+          fi
+          python3 tools/modsync-ci/template_install.py \
+            --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
+            --game "$GAME" --mode "$MODE" --patcher-engine "$PATCHER_ENGINE" \
+            --work-dir "$RUNNER_TEMP/template-install" "${backend[@]}"
+      - name: Retain the original guide receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: template-${{ matrix.game }}-${{ matrix.mode }}-${{ matrix.patcher }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/template-install/receipt.json
+          retention-days: 14
+          if-no-files-found: error
+
+  template_comparison:
+    name: Compare original guide outputs
+    needs: template_install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GAME: ${{ inputs.game || 'both' }}
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: template-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/template-receipts
+      - name: Compare CLI and desktop outputs across patcher backends
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "template-receipts"
+          lanes = {
+              (mode, backend)
+              for mode in ("cli", "gui")
+              for backend in ("ody-patcher", "holo-patcher")
+          }
+          both = ("k1", "k2")
+          selected = os.environ["GAME"]
+          games = both if selected == "both" else (selected,)
+          expected = {(game, mode, backend) for game in games for mode, backend in lanes}
+          receipts = {}
+          for path in sorted(root.glob("*/receipt.json")):
+              receipt = json.loads(path.read_text())
+              key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
+                      or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
+                  raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
+              receipts[key] = receipt
+          if receipts.keys() != expected:
+              raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
+          for game in games:
+              for field in ("guide_sha256", "archive_sha256", "baseline_manifest_sha256",
+                            "installed_comparison_sha256"):
+                  values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
+                  if len(values) != 1:
+                      raise SystemExit(f"{game}: {field} differs between template lanes")
+              print(f"{game}: original baseline and installed file trees agree after omitting MOD build dates")
+          PY
+
   plan:
     name: ${{ github.event_name == 'push' && 'Quick branch checks' || 'Plan requested coverage' }}
     runs-on: ubuntu-24.04
@@ -79,8 +203,9 @@ jobs:
         run: python tools/modsync-ci/fullrun_contract.py plan --output "$RUNNER_TEMP/fullrun-plan.json"
       - name: Select execution runner (self-hosted if configured, else GitHub-hosted)
         id: runner_route
+        if: steps.request.outputs.operation == 'full' || steps.request.outputs.operation == 'install'
         env:
-          SELF_HOSTED_LABELS: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || vars.FULLRUN_SELF_HOSTED_LABELS }}
+          SELF_HOSTED_LABELS: ${{ vars.FULLRUN_SELF_HOSTED_LABELS }}
         run: |
           python - <<'PYROUTE'
           import json, os
@@ -160,6 +285,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.95.0
         with:
@@ -709,8 +835,11 @@ jobs:
 
   result:
     name: ${{ github.event_name == 'pull_request' && 'PR installation gate' || github.event_name == 'push' && 'Branch installation result' || 'Manual requested-scope result' }}
-    needs: [plan, toolkit, lint, production, acquire, install, comparison]
-    if: ${{ always() && (needs.plan.result != 'success' || needs.plan.outputs.install_profile != 'quick' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)) }}
+    needs: [plan, toolkit, lint, template_install, template_comparison, production, acquire, install, comparison]
+    if: >-
+      always() &&
+      (needs.plan.result != 'success' || needs.plan.outputs.install_profile != 'quick' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

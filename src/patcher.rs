@@ -100,7 +100,12 @@ from pathlib import Path
 if (Path(roots[0]) / 'holopatcher' / 'bootstrap.py').is_file():
     from holopatcher.bootstrap import bootstrap_backend
     bootstrap_backend()
-for required in ('loggerplus', 'ply', 'pykotor', 'utility'):
+    required_modules = ('ply', 'pykotor', 'utility')
+else:
+    # Legacy distributions import LoggerPlus. The pinned backend uses its
+    # own utility.logger_util and must not load an incompatible third party.
+    required_modules = ('loggerplus', 'ply', 'pykotor', 'utility')
+for required in required_modules:
     try:
         importlib.import_module(required)
     except ImportError as error:
