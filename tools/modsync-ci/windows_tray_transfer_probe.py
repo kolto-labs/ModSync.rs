@@ -150,6 +150,34 @@ def wait_for_element(process, hwnd, output, name, control=None):
     raise RuntimeError(f"Expected one visible {name} after tray action")
 
 
+def native_menu_items(native, popup):
+    class MenuInfo(C.Structure):
+        _fields_ = [("size", W.DWORD), ("bounds", W.RECT), ("menu", W.HMENU),
+                    ("menu_window", W.HWND), ("focus_flags", W.DWORD)]
+
+    info = MenuInfo(size=C.sizeof(MenuInfo))
+    query = native.api("GetMenuBarInfo", W.BOOL, W.HWND, W.LONG, W.LONG, C.POINTER(MenuInfo))
+    if not query(popup, -4, 0, C.byref(info)) or not info.menu:  # OBJID_CLIENT
+        return []
+    count = native.api("GetMenuItemCount", C.c_int, W.HMENU)(info.menu)
+    require(0 <= count <= 32, "Unexpected number of native sharing menu items")
+    name_at = native.api("GetMenuStringW", C.c_int, W.HMENU, W.UINT, W.LPWSTR, C.c_int, W.UINT)
+    state_at = native.api("GetMenuState", W.UINT, W.HMENU, W.UINT, W.UINT)
+    rect_at = native.api("GetMenuItemRect", W.BOOL, W.HWND, W.HMENU, W.UINT, C.POINTER(W.RECT))
+    items = []
+    for index in range(count):
+        title = C.create_unicode_buffer(256)
+        state = state_at(info.menu, index, 0x400)  # MF_BYPOSITION
+        rect = W.RECT()
+        if (state != 0xFFFFFFFF and name_at(info.menu, index, title, len(title), 0x400)
+                and rect_at(None, info.menu, index, C.byref(rect))):
+            items.append({"name": title.value, "type": "ControlType.MenuItem",
+                          "enabled": not (state & 3), "offscreen": False,
+                          "x": rect.left, "y": rect.top, "width": rect.right - rect.left,
+                          "height": rect.bottom - rect.top})
+    return items
+
+
 def choose_tray_menu(native, process, output, evidence, label):
     taskbar, target = notification_target(native, process, output, evidence)
     evidence["right_click"] = native.click(taskbar, target, foreground=False, right=True)
@@ -157,8 +185,12 @@ def choose_tray_menu(native, process, output, evidence, label):
     while time.monotonic() < until and process.poll() is None:
         popup = native.shell_window("#32768")
         if popup and window_owner(native, popup) == process.pid:
-            items = tree(popup)
-            write(output / "menu-accessibility.json", items)
+            accessible = tree(popup)
+            write(output / "menu-accessibility.json", accessible)
+            items = native_menu_items(native, popup)
+            write(output / "menu-native.json", items)
+            if not items:
+                items = accessible
             matches = [item for item in visible_elements(items, label.casefold())
                        if item["type"] == "ControlType.MenuItem" and item["name"].casefold() == label.casefold()]
             if len(matches) == 1:
