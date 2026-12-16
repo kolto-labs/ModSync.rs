@@ -3,11 +3,14 @@
 import ctypes as C
 from ctypes import wintypes as W
 import json
+import os
+from pathlib import Path
 import subprocess
 import time
 
 from shared_source_gate import SHARED_URL, make_zip, write_guide
-from windows_desktop_proof import reopen_from_notification, sha, tree, visible_elements, write
+from windows_desktop_proof import (notification_target, powershell, reopen_from_notification,
+                                   sha, tree, visible_elements, write)
 from windows_tray_preflight import require, screenshot
 
 
@@ -103,7 +106,7 @@ def active_close_and_open(native, process, hwnd, fixture, output, receipt):
             if options:
                 receipt["network_options_click"] = native.click(hwnd, options)
                 opened_options = True
-        if not resumed and visible_elements(elements, "paused: "):
+        if not resumed and visible_elements(elements, "sharing enrollment: 1 admitted"):
             resume = available_button(elements, "Resume")
             if resume:
                 receipt["transfer_resume_click"] = native.click(hwnd, resume)
@@ -125,3 +128,126 @@ def active_close_and_open(native, process, hwnd, fixture, output, receipt):
     reopen_from_notification(native, process, hwnd, output, receipt)
     receipt["acceptance"]["active_reopen"] = "verified"
     receipt["active_reopened_screenshot"] = screenshot(output / "active-reopened.png")
+
+
+def window_owner(native, hwnd):
+    pid = W.DWORD()
+    native.api("GetWindowThreadProcessId", W.DWORD, W.HWND, C.POINTER(W.DWORD))(hwnd, C.byref(pid))
+    return pid.value
+
+
+def wait_for_element(process, hwnd, output, name, control=None):
+    until = time.monotonic() + 20
+    while time.monotonic() < until and process.poll() is None:
+        elements = tree(hwnd)
+        write(output, elements)
+        matches = visible_elements(elements, name.casefold())
+        if control:
+            matches = [item for item in matches if item["type"] == control]
+        if len(matches) == 1:
+            return matches[0]
+        time.sleep(0.25)
+    raise RuntimeError(f"Expected one visible {name} after tray action")
+
+
+def choose_tray_menu(native, process, output, evidence, label):
+    taskbar, target = notification_target(native, process, output, evidence)
+    evidence["right_click"] = native.click(taskbar, target, foreground=False, right=True)
+    until = time.monotonic() + 12
+    while time.monotonic() < until and process.poll() is None:
+        popup = native.shell_window("#32768")
+        if popup and window_owner(native, popup) == process.pid:
+            items = tree(popup)
+            write(output / "menu-accessibility.json", items)
+            matches = [item for item in visible_elements(items, label.casefold())
+                       if item["type"] == "ControlType.MenuItem" and item["name"].casefold() == label.casefold()]
+            if len(matches) == 1:
+                evidence["menu_screenshot"] = screenshot(output / "native-menu.png")
+                evidence["menu_click"] = native.click(popup, matches[0], foreground=False)
+                return
+        time.sleep(0.25)
+    raise RuntimeError(f"ModSync did not expose an enabled {label} item in its native popup")
+
+
+def prove_explorer_recovery(native, process, hwnd, output, receipt):
+    require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "Explorer restart needs a hosted VM")
+    taskbar = native.shell_window("Shell_TrayWnd")
+    require(taskbar, "No Explorer taskbar before recovery proof")
+    original_pid = window_owner(native, taskbar)
+    require(original_pid, "Cannot identify the current Explorer taskbar owner")
+    close_with_keyboard(native, hwnd)
+    visible = native.api("IsWindowVisible", W.BOOL, W.HWND)
+    until = time.monotonic() + 10
+    while visible(hwnd) and process.poll() is None and time.monotonic() < until:
+        time.sleep(0.1)
+    require(process.poll() is None and not visible(hwnd), "Expected ModSync hidden before restarting Explorer")
+    powershell(r"""
+$target = Get-Process -Id ([int]$env:PROOF_EXPLORER_PID)
+$probe = Get-Process -Id ([int]$env:PROOF_PROBE_PID)
+if ($target.Path -ine (Join-Path $env:SystemRoot 'explorer.exe') -or $target.SessionId -ne $probe.SessionId) {
+    throw 'Refusing to restart a process outside this proof desktop'
+}
+Stop-Process -Id $target.Id -Force
+""", {"PROOF_EXPLORER_PID": str(original_pid), "PROOF_PROBE_PID": str(os.getpid())})
+    until = time.monotonic() + 24
+    requested_start = False
+    started = time.monotonic()
+    while time.monotonic() < until and process.poll() is None:
+        taskbar = native.shell_window("Shell_TrayWnd")
+        new_pid = window_owner(native, taskbar) if taskbar else 0
+        if new_pid and new_pid != original_pid and native.window(process.pid) == hwnd and visible(hwnd):
+            receipt["explorer_recovery"] = {"previous_pid": original_pid, "current_pid": new_pid,
+                                            "same_app_hwnd": hwnd,
+                                            "screenshot": screenshot(output / "explorer-recovered.png")}
+            receipt["acceptance"]["explorer_restart_recovers_window"] = "verified"
+            return
+        if not new_pid and not requested_start and time.monotonic() - started > 5:
+            subprocess.Popen([str(Path(os.environ["SystemRoot"]) / "explorer.exe")],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            requested_start = True
+        time.sleep(0.25)
+    raise RuntimeError("The same ModSync window did not become visible after Explorer restarted")
+
+
+def prove_tray_controls(native, process, hwnd, output, receipt):
+    controls = output / "tray-controls"
+    controls.mkdir()
+    proof = receipt["tray_controls"] = {}
+    for verb, label, state in (("pause", "Pause sharing", "Paused: "),
+                              ("resume", "Resume sharing", "Active: ")):
+        step = controls / verb
+        step.mkdir()
+        proof[verb] = {}
+        choose_tray_menu(native, process, step, proof[verb], label)
+        proof[verb]["status"] = wait_for_element(process, hwnd, step / "app-state.json", state)["name"]
+        proof[verb]["screenshot"] = screenshot(step / "app-state.png")
+        receipt["acceptance"][f"tray_{verb}"] = "verified"
+
+    prove_explorer_recovery(native, process, hwnd, controls, receipt)
+
+    raw = wait_for_element(process, hwnd, controls / "before-raw.json", "Raw document", "ControlType.Button")
+    proof["open_raw_document"] = native.click(hwnd, raw)
+    wait_for_element(process, hwnd, controls / "raw.json", "Render current guide", "ControlType.Button")
+    for action in ("Keep open", "Stop and close"):
+        step = controls / action.lower().replace(" ", "-")
+        step.mkdir()
+        proof[action] = {}
+        choose_tray_menu(native, process, step, proof[action], "Quit ModSync")
+        wait_for_element(process, hwnd, step / "quit-guard.json", "Stop work and close?")
+        proof[action]["screenshot"] = screenshot(step / "quit-guard.png")
+        button = wait_for_element(process, hwnd, step / "quit-guard.json", action, "ControlType.Button")
+        proof[action]["click"] = native.click(hwnd, button)
+        if action == "Keep open":
+            until = time.monotonic() + 8
+            while time.monotonic() < until and process.poll() is None:
+                elements = tree(hwnd)
+                if not visible_elements(elements, "stop work and close?"):
+                    break
+                time.sleep(0.25)
+            else:
+                raise RuntimeError("Cancelling guarded Quit did not leave the app open")
+            require(native.window(process.pid) == hwnd, "Cancelling guarded Quit did not retain the same window")
+            receipt["acceptance"]["guarded_quit_cancel"] = "verified"
+        else:
+            require(process.wait(timeout=20) == 0, "Confirmed Quit did not exit normally")
+            receipt["acceptance"]["guarded_quit_confirm"] = "verified"

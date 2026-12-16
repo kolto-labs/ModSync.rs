@@ -116,7 +116,7 @@ class Native:
         self.api("EnumWindows", W.BOOL, callback_type, W.LPARAM)(callback, 0)
         return windows[0] if windows else None
 
-    def click(self, hwnd, element, foreground=True):
+    def click(self, hwnd, element, foreground=True, right=False):
         require(element["enabled"] and not element["offscreen"] and
                 element["width"] > 0 and element["height"] > 0, "UIA target not visible/enabled")
         if foreground:
@@ -134,10 +134,10 @@ class Native:
         x, y = int(element["x"] + element["width"] / 2), int(element["y"] + element["height"] / 2)
         require(self.api("SetCursorPos", W.BOOL, C.c_int, C.c_int)(x, y), "cursor placement failed")
         events = (Input * 2)()
-        events[0].payload.mouse.flags, events[1].payload.mouse.flags = 2, 4
+        events[0].payload.mouse.flags, events[1].payload.mouse.flags = (8, 16) if right else (2, 4)
         count = self.api("SendInput", W.UINT, W.UINT, C.POINTER(Input), C.c_int)(2, events, C.sizeof(Input))
         require(count == 2, "native mouse event insertion failed")
-        return {"x": x, "y": y, "inserted": count, "target": element}
+        return {"x": x, "y": y, "inserted": count, "target": element, "button": "right" if right else "left"}
 
 
     def tray_rect(self, window):
@@ -284,6 +284,7 @@ class Recording:
 def run(args, receipt):
     require(sys.platform == "win32", "requires Windows x64")
     require(not args.tray_transfer or args.tray_opt_in, "transfer proof requires tray opt-in")
+    require(not args.tray_controls or args.tray_transfer, "tray controls proof requires an active share")
     source(Path(__file__).resolve().parents[2], args.proof_sha)
     source(args.app_source, APP_SHA)
     binding = json.loads(args.build_receipt.read_text(encoding="utf-8-sig"))
@@ -413,6 +414,9 @@ if ($loaded.Count -ne 1 -or $loaded[0].FileName -ine $env:PROOF_MESA_DLL) { thro
             if args.tray_transfer:
                 from windows_tray_transfer_probe import active_close_and_open
                 active_close_and_open(native, process, hwnd, fixture, args.output, receipt)
+            if args.tray_controls:
+                from windows_tray_transfer_probe import prove_tray_controls
+                prove_tray_controls(native, process, hwnd, args.output, receipt)
             receipt["status"] = "passed"
     finally:
         # Keep recording through actual process teardown. Quit lifecycle is not claimed.
@@ -446,6 +450,7 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--tray-opt-in", action="store_true")
     parser.add_argument("--tray-transfer", action="store_true")
+    parser.add_argument("--tray-controls", action="store_true")
     args = parser.parse_args()
     args.app_source, args.binary = args.app_source.resolve(), args.binary.resolve()
     if args.bind_build:
