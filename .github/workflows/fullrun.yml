@@ -59,6 +59,8 @@ jobs:
       plan_id: ${{ steps.request.outputs.plan_id }}
       install_profile: ${{ steps.request.outputs.install_profile }}
       release_candidate: ${{ steps.request.outputs.release_candidate }}
+      install_runs_on: ${{ steps.runner_route.outputs.install_runs_on }}
+      use_local_base_game: ${{ steps.runner_route.outputs.use_local_base_game }}
     steps:
       - name: Checkout owned CI
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -75,6 +77,27 @@ jobs:
           REQUEST_GAME: ${{ inputs.game || 'both' }}
           REQUEST_MODE: ${{ inputs.mode || 'cli' }}
         run: python tools/modsync-ci/fullrun_contract.py plan --output "$RUNNER_TEMP/fullrun-plan.json"
+      - name: Select execution runner (self-hosted if configured, else GitHub-hosted)
+        id: runner_route
+        env:
+          SELF_HOSTED_LABELS: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && '' || vars.FULLRUN_SELF_HOSTED_LABELS }}
+        run: |
+          python - <<'PYROUTE'
+          import json, os
+          raw = os.environ.get("SELF_HOSTED_LABELS", "").strip()
+          labels = None
+          if raw:
+              parsed = json.loads(raw)
+              if isinstance(parsed, list) and parsed and all(isinstance(x, str) and x.strip() for x in parsed):
+                  labels = [x.strip() for x in parsed]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              if labels:
+                  fh.write(f"install_runs_on={json.dumps(labels)}\n")
+                  fh.write("use_local_base_game=true\n")
+              else:
+                  fh.write('install_runs_on=["ubuntu-24.04"]\n')
+                  fh.write("use_local_base_game=false\n")
+          PYROUTE
       - name: Quick syntax and configuration checks
         if: steps.request.outputs.install_profile == 'quick'
         run: |
@@ -367,7 +390,7 @@ jobs:
           if-no-files-found: error
       - name: Acquire base game via SteamCMD
         id: base_game
-        if: steps.acquisition.outcome == 'success'
+        if: steps.acquisition.outcome == 'success' && needs.plan.outputs.use_local_base_game != 'true'
         timeout-minutes: 45
         env:
           ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
@@ -388,7 +411,7 @@ jobs:
             --destination "$FULLRUN_STORAGE_ROOT/base-game.seal"
           rm -rf "$FULLRUN_STORAGE_ROOT/base-game"
       - name: Upload base game bundle
-        if: steps.base_game.outcome == 'success'
+        if: steps.base_game.outcome == 'success' && needs.plan.outputs.use_local_base_game != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: base-game-${{ matrix.game }}-${{ github.run_id }}
@@ -427,7 +450,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
         mode: ${{ fromJSON(needs.plan.outputs.modes) }}
         patcher_backend: [ody-patcher, holo-patcher, mod-packaged]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(needs.plan.outputs.install_runs_on) }}
     timeout-minutes: 240
     env:
       GAME: ${{ matrix.game }}
@@ -545,6 +568,7 @@ jobs:
           name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}
           path: ${{ env.FULLRUN_STORAGE_ROOT }}/acquired-input
       - name: Download base game bundle
+        if: needs.plan.outputs.use_local_base_game != 'true'
         uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
         with:
           name: base-game-${{ matrix.game }}-${{ github.run_id }}
@@ -553,11 +577,32 @@ jobs:
         id: seed
         env:
           ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+          USE_LOCAL_BASE_GAME: ${{ needs.plan.outputs.use_local_base_game }}
+          LOCAL_BASE_GAME_ROOT: ${{ vars.FULLRUN_LOCAL_BASE_GAME_ROOT }}
         run: |
-          python tools/modsync-ci/seal.py unseal \
-            --source "$FULLRUN_STORAGE_ROOT/base-game-input/base-game.seal" \
-            --destination "$FULLRUN_STORAGE_ROOT/game"
-          rm -rf "$FULLRUN_STORAGE_ROOT/base-game-input"
+          set -euo pipefail
+          if [[ "$USE_LOCAL_BASE_GAME" == "true" ]]; then
+            base_root="${LOCAL_BASE_GAME_ROOT:-/srv/modsync-ci}"
+            clean_dir="$base_root/clean-$GAME"
+            test -f "$clean_dir/chitin.key"
+            mkdir -p "$FULLRUN_STORAGE_ROOT/game" "$FULLRUN_STORAGE_ROOT/game-upper" "$FULLRUN_STORAGE_ROOT/game-work"
+            if sudo -n mount -t overlay overlay \
+              -o "lowerdir=$clean_dir,upperdir=$FULLRUN_STORAGE_ROOT/game-upper,workdir=$FULLRUN_STORAGE_ROOT/game-work" \
+              "$FULLRUN_STORAGE_ROOT/game" 2>/dev/null; then
+              echo "overlay_mounted=true" >> "$GITHUB_OUTPUT"
+            else
+              rm -rf "$FULLRUN_STORAGE_ROOT/game-upper" "$FULLRUN_STORAGE_ROOT/game-work"
+              cp --reflink=auto -a "$clean_dir/." "$FULLRUN_STORAGE_ROOT/game/"
+              chmod -R u+w "$FULLRUN_STORAGE_ROOT/game"
+              echo "overlay_mounted=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            python tools/modsync-ci/seal.py unseal \
+              --source "$FULLRUN_STORAGE_ROOT/base-game-input/base-game.seal" \
+              --destination "$FULLRUN_STORAGE_ROOT/game"
+            rm -rf "$FULLRUN_STORAGE_ROOT/base-game-input"
+            echo "overlay_mounted=false" >> "$GITHUB_OUTPUT"
+          fi
           test -f "$FULLRUN_STORAGE_ROOT/game/chitin.key"
           python tools/modsync-ci/game_cache.py inventory --game "$GAME" --game-dir "$FULLRUN_STORAGE_ROOT/game" \
             --label "$MODE" --require-modules
@@ -603,6 +648,11 @@ jobs:
           name: fullrun-${{ matrix.game }}-${{ matrix.patcher_backend }}-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
           encryption-key: ${{ !vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT && !secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT && secrets.DIAGNOSTICS_ENCRYPTION_KEY || '' }}
           encryption-recipient: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+      - name: Release local base game overlay
+        if: ${{ always() && steps.seed.outputs.overlay_mounted == 'true' }}
+        run: |
+          sudo -n umount -- "$FULLRUN_STORAGE_ROOT/game" || true
+          rm -rf "$FULLRUN_STORAGE_ROOT/game-upper" "$FULLRUN_STORAGE_ROOT/game-work"
       - name: Release disposable exhaustive storage
         if: ${{ always() && steps.storage.outcome == 'success' }}
         env:
