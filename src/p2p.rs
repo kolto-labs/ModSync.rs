@@ -4697,7 +4697,7 @@ fn epoch_secs_now() -> u64 {
 const CLEARNET_ZERO_PEER_TIMEOUT_SECS: u64 = 90;
 const I2P_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
 const SOCKS5_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
-// Stalls in a row, with no file ever delivered, before a tier is treated as blocked.
+// Consecutive stalls since the most recent success before a tier enters cooldown.
 // One per download worker: a cold start can stall that many slow swarms at once.
 const STALLS_BEFORE_COOLDOWN: u32 = 16;
 
@@ -4855,34 +4855,27 @@ impl TransportHealthStore {
         self.persist_locked(&guard);
     }
 
-    /// One torrent whose peers never answered says little about the transport: the
-    /// slowest swarms stall first, often before any download has finished. Cooling the
-    /// tier down would push every other download in the guide off it. A stall never
-    /// cools down a tier that has delivered a file, and only a long run of stalls with
-    /// no success ever (a transport that is likely blocked) cools down one that has not.
+    /// A slow swarm contributes to cooldown only after a run of consecutive stalls.
+    /// A successful transfer breaks that run.
     pub fn record_stall(&self, tier: TransportTier) {
-        let mut guard = self.data.lock().unwrap();
-        let entry = guard.tiers.entry(tier.as_str().to_owned()).or_default();
-        if entry.consecutive_failures.saturating_add(1) < STALLS_BEFORE_COOLDOWN {
-            entry.failures = entry.failures.saturating_add(1);
-            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-            self.persist_locked(&guard);
-            return;
-        }
-        drop(guard);
-        self.record_failure(tier);
+        self.record_transport_error(tier, STALLS_BEFORE_COOLDOWN);
     }
 
     pub fn record_failure(&self, tier: TransportTier) {
-        let now = epoch_secs_now();
+        self.record_transport_error(tier, 1);
+    }
+
+    fn record_transport_error(&self, tier: TransportTier, cooldown_after: u32) {
         let mut guard = self.data.lock().unwrap();
         let entry = guard.tiers.entry(tier.as_str().to_owned()).or_default();
         entry.failures = entry.failures.saturating_add(1);
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-        let shift = entry.consecutive_failures.saturating_sub(1).min(6);
-        let cooldown = (tier.base_cooldown_secs() << shift).min(3600);
-        entry.cooldown_until = now.saturating_add(cooldown);
-        entry.state = "cooldown".to_owned();
+        if entry.consecutive_failures >= cooldown_after {
+            let shift = entry.consecutive_failures.saturating_sub(1).min(6);
+            let cooldown = (tier.base_cooldown_secs() << shift).min(3600);
+            entry.cooldown_until = epoch_secs_now().saturating_add(cooldown);
+            entry.state = "cooldown".to_owned();
+        }
         self.persist_locked(&guard);
     }
 }
