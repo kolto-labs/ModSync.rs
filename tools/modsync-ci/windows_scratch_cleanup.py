@@ -50,11 +50,26 @@ def firewall(binary, name, remove=False):
     if ($profiles.Count -ne 3 -or @($profiles | Where-Object { $_.Enabled -ne 'True' }).Count) {
       throw 'All active firewall profiles must be enabled for this proof'
     }
-    $remote = @(ConvertFrom-Json -InputObject $env:MODSYNC_PROOF_REMOTE)
+    [string[]]$remote = $env:MODSYNC_PROOF_REMOTE -split ','
     $scopes = @{}
     foreach ($direction in @('Inbound','Outbound')) {
       $n = if ($direction -eq 'Inbound') { $names[0] } else { $names[1] }
-      New-NetFirewallRule -Name $n -DisplayName $n -Direction $direction -Action Block -Enabled True -Profile Any -Program $env:MODSYNC_PROOF_PROGRAM -RemoteAddress $remote | Out-Null
+      try {
+        New-NetFirewallRule -Name $n -DisplayName $n -Direction $direction -Action Block -Enabled True -Profile Any -Program $env:MODSYNC_PROOF_PROGRAM -RemoteAddress $remote | Out-Null
+      } catch {
+        $failure = $_
+        foreach ($prefix in $remote) {
+          $diagnostic = "$n-diagnostic"
+          try {
+            New-NetFirewallRule -Name $diagnostic -DisplayName $diagnostic -Direction $direction -Action Block -Enabled True -Profile Any -Program $env:MODSYNC_PROOF_PROGRAM -RemoteAddress $prefix | Out-Null
+          } catch {
+            throw "Firewall rejected prefix ${prefix}: $_"
+          } finally {
+            Get-NetFirewallRule -Name $diagnostic -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          }
+        }
+        throw $failure
+      }
       $rule = Get-NetFirewallRule -PolicyStore ActiveStore -Name $n
       if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block' -or $rule.PrimaryStatus -ne 'OK') { throw 'Firewall rule not active' }
       $app = $rule | Get-NetFirewallApplicationFilter
@@ -69,7 +84,7 @@ def firewall(binary, name, remove=False):
     networks = ipv4 + ipv6
     env = dict(os.environ, MODSYNC_PROOF_RULE=name, MODSYNC_PROOF_PROGRAM=str(binary),
                MODSYNC_PROOF_REMOVE=str(int(remove)),
-               MODSYNC_PROOF_REMOTE=json.dumps([str(network) for network in networks]))
+               MODSYNC_PROOF_REMOTE=",".join(map(str, networks)))
     result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
                             env=env, capture_output=True, text=True, timeout=45)
     require(result.returncode == 0, f"Firewall enforcement failed: {result.stderr}")
