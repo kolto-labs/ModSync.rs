@@ -1,5 +1,10 @@
 name: Recorded ordinary Windows desktop proof (branch only)
 on:
+  push:
+    branches: [cairo/windows-tray-preflight]
+    paths:
+      - .github/workflows/windows-desktop-proof.yml
+      - tools/modsync-ci/windows_desktop_proof.py
   workflow_dispatch:
     inputs:
       proof_sha:
@@ -23,13 +28,13 @@ jobs:
       - name: Admit exact proof workflow source
         shell: pwsh
         env:
-          PROOF_SHA: ${{ inputs.proof_sha }}
+          PROOF_SHA: ${{ github.event_name == 'push' && github.sha || inputs.proof_sha }}
         run: |
           if ($env:PROOF_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_SHA -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) { throw 'Proof workflow source mismatch' }
           if ($env:RUNNER_ARCH -cne 'X64') { throw 'Requires Windows x64' }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.proof_sha }}
+          ref: ${{ github.event_name == 'push' && github.sha || inputs.proof_sha }}
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -76,7 +81,7 @@ jobs:
         timeout-minutes: 3
         shell: pwsh
         env:
-          PROOF_SHA: ${{ inputs.proof_sha }}
+          PROOF_SHA: ${{ github.event_name == 'push' && github.sha || inputs.proof_sha }}
         run: |
           python tools/modsync-ci/windows_tray_preflight.py --expected-sha $env:PROOF_SHA --output "$env:RUNNER_TEMP/native-desktop/preflight"
           if ($LASTEXITCODE) { throw 'Current desktop is blocked' }
@@ -84,7 +89,7 @@ jobs:
         timeout-minutes: 4
         shell: pwsh
         env:
-          PROOF_SHA: ${{ inputs.proof_sha }}
+          PROOF_SHA: ${{ github.event_name == 'push' && github.sha || inputs.proof_sha }}
         run: |
           python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary _tray_app/target/debug/modsync.exe --build-receipt "$env:RUNNER_TEMP/native-desktop/build.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop"
           if ($LASTEXITCODE) { throw 'Recorded desktop proof blocked; inspect distinct acceptance states' }
