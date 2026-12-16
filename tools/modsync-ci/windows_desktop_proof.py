@@ -425,7 +425,7 @@ if ($loaded.Count -ne 1 -or $loaded[0].FileName -ine $env:PROOF_MESA_DLL) { thro
                 active_close_and_open(native, process, hwnd, fixture, args.output, receipt)
             if args.tray_controls:
                 from windows_tray_transfer_probe import prove_tray_controls
-                prove_tray_controls(native, process, hwnd, args.output, receipt)
+                prove_tray_controls(native, process, hwnd, args.output, settings_file, receipt)
             receipt["status"] = "passed"
     finally:
         # Keep recording through actual process teardown. Quit lifecycle is not claimed.

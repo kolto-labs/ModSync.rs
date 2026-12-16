@@ -241,7 +241,33 @@ Stop-Process -Id $target.Id -Force
     raise RuntimeError("The same ModSync window did not become visible after Explorer restarted")
 
 
-def prove_tray_controls(native, process, hwnd, output, receipt):
+def prove_tray_opt_in(native, process, hwnd, output, settings_file, receipt):
+    changes = receipt["tray_opt_in_changes"] = []
+    for enabled in (False, True):
+        step = output / ("enable-tray" if enabled else "disable-tray")
+        step.mkdir()
+        label = "Use the system tray while sharing"
+        checkbox = wait_for_element(process, hwnd, step / "settings-ui.json", label, "ControlType.CheckBox")
+        change = {"enabled": enabled, "click": native.click(hwnd, checkbox)}
+        changes.append(change)
+        until = time.monotonic() + 15
+        while time.monotonic() < until and process.poll() is None:
+            saved = json.loads(settings_file.read_text(encoding="utf-8-sig"))
+            callback = native.window(process.pid, "ModSync tray", visible=False)
+            if saved.get("peerCloseToTray") is enabled and (
+                    (enabled and callback and native.tray_rect(callback)) or (not enabled and not callback)):
+                require(native.window(process.pid) == hwnd, "Changing tray opt-in hid or replaced the app")
+                change["saved_settings_sha256"] = sha(settings_file)
+                change["callback_hwnd"] = callback
+                change["screenshot"] = screenshot(step / "settings.png")
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError(f"Tray opt-in {enabled} did not persist and update Explorer registration")
+    receipt["acceptance"]["tray_setting_toggle"] = "verified"
+
+
+def prove_tray_controls(native, process, hwnd, output, settings_file, receipt):
     controls = output / "tray-controls"
     controls.mkdir()
     proof = receipt["tray_controls"] = {}
@@ -256,6 +282,7 @@ def prove_tray_controls(native, process, hwnd, output, receipt):
         receipt["acceptance"][f"tray_{verb}"] = "verified"
 
     prove_explorer_recovery(native, process, hwnd, controls, receipt)
+    prove_tray_opt_in(native, process, hwnd, controls, settings_file, receipt)
 
     raw = wait_for_element(process, hwnd, controls / "before-raw.json", "Raw document", "ControlType.Button")
     proof["open_raw_document"] = native.click(hwnd, raw)
