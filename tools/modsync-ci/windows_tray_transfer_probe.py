@@ -55,6 +55,12 @@ def close_with_keyboard(native, hwnd):
     require(sent == len(events), "Native Alt+F4 input was incomplete")
 
 
+def available_button(elements, label):
+    matches = [item for item in visible_elements(elements, label.casefold())
+               if item["type"] == "ControlType.Button" and item["name"].casefold() == label.casefold()]
+    return matches[0] if len(matches) == 1 else None
+
+
 def active_close_and_open(native, process, hwnd, fixture, output, receipt):
     receipt["transfer_fixture"] = {"sha256": fixture["sha256"], "info_hash": fixture["info_hash"],
                                    "guide_sha256": sha(fixture["guide"])}
@@ -82,13 +88,26 @@ def active_close_and_open(native, process, hwnd, fixture, output, receipt):
     receipt["transfer_fetch_click"] = native.click(hwnd, found)
     until = time.monotonic() + 42
     state = None
+    opened_options = False
+    resumed = False
     while time.monotonic() < until and process.poll() is None:
         elements = tree(hwnd)
         write(output / "transfer-accessibility.json", elements)
-        states = [entry["name"] for entry in elements if entry["name"].startswith("Active: ")]
+        states = visible_elements(elements, "active: ")
+        states = [entry["name"] for entry in states if entry["name"].startswith("Active: ")]
         if len(states) == 1:
             state = states[0]
             break
+        if not opened_options and not visible_elements(elements, "background transfers"):
+            options = available_button(elements, "Network options")
+            if options:
+                receipt["network_options_click"] = native.click(hwnd, options)
+                opened_options = True
+        if not resumed and visible_elements(elements, "paused: "):
+            resume = available_button(elements, "Resume")
+            if resume:
+                receipt["transfer_resume_click"] = native.click(hwnd, resume)
+                resumed = True
         time.sleep(0.25)
     require(state, "Original ZIP did not reach active desktop sharing")
     require(sha(fixture["archive"]) == fixture["sha256"], "Fixture archive changed")
