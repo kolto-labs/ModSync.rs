@@ -38,8 +38,23 @@ eligible transfer hides the window. Losing the tray host restores it. Protected
 jobs and unsaved changes require confirmation before quitting.
 
 Existing profiles retain their taskbar preference. Tray mode requires an
-explicit opt-in. Native Wayland, Windows and macOS retain the taskbar or Dock
-behavior in this version.
+explicit opt-in. Native Wayland and macOS retain the taskbar or Dock behavior in this version.
+
+Windows now has a source implementation of the same explicit tray opt-in,
+sharing status, and Open/Pause/Resume/Quit menu. It uses a dedicated Win32 message
+loop and Shell_NotifyIcon version 4. Hiding requires successful registration;
+registration or update failure leaves or restores the application window.
+Explorer's TaskbarCreated broadcast restores a hidden window before attempting
+registration again. A native timer also checks the registered icon while egui
+is hidden. Menu actions restore the HWND directly and pass through the existing
+sharing and protected-close policy. Disabling the setting restores the window
+and removes the icon. The packaged application icon is used when available;
+ordinary Cargo builds fall back to the Windows application icon. Windows may
+place the icon in its notification-area overflow according to the user's OS
+settings. These are implementation boundaries, not completed native acceptance:
+Windows menu interaction, hide/restore, Explorer restart, registration failure,
+protected quit, and opt-in persistence still require a native Windows session.
+macOS tray support is not implemented by this change.
 
 ## Configured SOCKS5 fallback
 

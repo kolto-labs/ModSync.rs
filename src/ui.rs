@@ -9,7 +9,8 @@ mod installing_page;
 mod main_window;
 mod maintenance;
 mod merge_panel;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
+#[cfg_attr(windows, path = "ui/native_tray_windows.rs")]
 mod native_tray;
 mod protocol_inbox;
 mod protocol_load;
@@ -340,7 +341,7 @@ pub struct App {
     resource_watch: resource_watch::State,
     selection_panel: selection_panel::State,
     sharing: sharing::View,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     tray: native_tray::Tray,
     sharing_continuation: Option<SharingContinuation>,
     theme: String,
@@ -2022,7 +2023,7 @@ impl App {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     fn poll_tray(&mut self, ctx: &egui::Context) {
         use modsync::peer_sharing::State;
         let enabled = !self.sharing.closing
@@ -2189,7 +2190,7 @@ impl App {
                     serde_json::json!(settings.close_to_taskbar),
                 ));
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if settings.keep_sharing && settings.close_to_taskbar {
                 if ui.add_enabled(self.peer_view.receiver.is_none(), egui::Checkbox::new(
                     &mut settings.close_to_tray, "Use the system tray while sharing"
@@ -3627,7 +3628,7 @@ impl App {
             #[cfg(target_os = "macos")]
             native_protocol_receiver: None,
             _instance_guard: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             tray: Default::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
             job: Job::Validate,
@@ -5194,7 +5195,7 @@ impl eframe::App for App {
         self.poll_resource_watch();
         self.poll_selection();
         self.poll_protocol_inbox(ctx);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         self.poll_tray(ctx);
         let messages: Vec<_> = self
             .receiver
@@ -5328,7 +5329,7 @@ impl eframe::App for App {
                     .is_some_and(|s| s.keep_sharing && s.close_to_taskbar)
                 && self.unattended_close_allowed();
             if only_background_sharing {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 let hidden = self.sharing.snapshot().is_some_and(|snapshot| {
                     snapshot.identity.is_some()
                         && !snapshot.owner_stopped
@@ -5339,7 +5340,7 @@ impl eframe::App for App {
                                 | modsync::peer_sharing::State::Queued
                         )
                 }) && self.tray.hide();
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", windows)))]
                 let hidden = false;
                 if !hidden {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -5984,13 +5985,13 @@ pub fn launch(
             app.refresh_input_stamp();
             app.repaint = Some(creation.egui_ctx.clone());
             let delivery_ctx = creation.egui_ctx.clone();
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             let native_window = {
                 app.tray.window = native_tray::Window::from_creation(creation);
                 app.tray.window.clone()
             };
             modsync::single_instance::set_delivery_wake(move || {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 if let Some(window) = &native_window {
                     window.restore();
                 }
