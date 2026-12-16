@@ -239,6 +239,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
+name = "aurora-formats"
+version = "0.1.0"
+source = "git+https://github.com/kolto-labs/kotor-formats?tag=v0.3.0#59d2f958e62273819736ccb491e8ea3b44722f65"
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2451,11 +2456,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kotor-formats"
-version = "0.2.0"
-source = "git+https://github.com/kolto-labs/kotor-formats?tag=v0.2.0#0cf8bbc00a9b51165ed9c111f724f10582dbd1fc"
-
-[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3277,8 +3277,16 @@ name = "odypatcher"
 version = "0.1.0"
 dependencies = [
  "bionsscomp",
- "kotor-formats",
+ "odyssey-formats",
  "rustix",
+]
+
+[[package]]
+name = "odyssey-formats"
+version = "0.1.0"
+source = "git+https://github.com/kolto-labs/kotor-formats?tag=v0.3.0#59d2f958e62273819736ccb491e8ea3b44722f65"
+dependencies = [
+ "aurora-formats",
 ]
 
 [[package]]

@@ -4,7 +4,7 @@
   "crate": "odypatcher",
   "policy_version": 1,
   "reviewed_manifest_sha256": "fd1c1bbba683a3a2e0d00bf61502084b91b8ea09f2ff6f7896572cb3044cfbbf",
-  "vendored_manifest_sha256": "8204885b70fb267fc66efa6111aed5578279d68c245769e07b411bdd140c58ce",
+  "vendored_manifest_sha256": "163382cd73cc8636f04b7a3703e1596d026fa4a487c5f98b2c1d50dde9f42717",
   "source_files": [
     {
       "path": "src/cli/direct.rs",
@@ -41,8 +41,14 @@
       "path": "src/lib.rs",
       "upstream_sha256": "8c2f50ad9b77032c45e2ced0ea116aa217440d8827382017e93951f10b6e2d34",
       "reviewed_sha256": "8c2f50ad9b77032c45e2ced0ea116aa217440d8827382017e93951f10b6e2d34",
-      "vendored_sha256": "8c2f50ad9b77032c45e2ced0ea116aa217440d8827382017e93951f10b6e2d34",
-      "omitted_trailing_test_modules": 0
+      "vendored_sha256": "14a5efa9e00bf4af3e1f36d45e5a6c8c2c2e1c09bca5838abd9df634bca321c0",
+      "omitted_trailing_test_modules": 0,
+      "dependency_adjustment": {
+        "formats_tag": "v0.3.0",
+        "formats_commit": "59d2f958e62273819736ccb491e8ea3b44722f65",
+        "summary": "Use the Odyssey format re-exports at the canonical formats source.",
+        "prior_vendored_sha256": "8c2f50ad9b77032c45e2ced0ea116aa217440d8827382017e93951f10b6e2d34"
+      }
     },
     {
       "path": "src/main.rs",

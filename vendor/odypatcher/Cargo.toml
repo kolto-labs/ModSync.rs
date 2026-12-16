@@ -41,14 +41,14 @@ egui = { version = "0.32", optional = true }
 egui_extras = { version = "0.32", optional = true }
 rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "tokio"] }
 
-kotor-formats = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.2.0" }
+odyssey-formats = { git = "https://github.com/kolto-labs/kotor-formats", tag = "v0.3.0" }
 
 bionsscomp = { version = "1.0.0", path = "../bionsscomp", optional = true }
 
 # To work against a local kotor-formats checkout instead of the pinned tag,
 # uncomment:
 # [patch."https://github.com/kolto-labs/kotor-formats"]
-# kotor-formats = { path = "../kotor-formats/crates/kotor-formats" }
+# odyssey-formats = { path = "../kotor-formats/crates/odyssey-formats" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Safe descriptor-relative, no-follow loading for the opt-in strict NSS bridge.
