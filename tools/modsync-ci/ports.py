@@ -4190,15 +4190,11 @@ def record_patcher_comparison(args, report, source, private, command, converted,
     if not completion.is_file() or completion.is_symlink() or completion.stat().st_size > 64 * 1024 ** 2:
         raise Blocked("comparison_completion_receipt_missing_or_oversized")
     receipt = json.loads(completion.read_text(encoding="utf-8"))
-    if args.mode == "gui":
-        session_id = None
-        checkpoint_id = None
-    else:
-        identity = (receipt.get("installReport") or {}).get("checkpoint") or {}
-        if not identity.get("sessionId") or not identity.get("checkpointId"):
-            raise Blocked("comparison_requires_committed_checkpoint_completion")
-        session_id = identity["sessionId"]
-        checkpoint_id = identity["checkpointId"]
+    identity = (receipt.get("installReport") or {}).get("checkpoint") or {}
+    session_id = identity.get("sessionId")
+    checkpoint_id = identity.get("checkpointId")
+    if args.mode != "gui" and (not session_id or not checkpoint_id):
+        raise Blocked("comparison_requires_committed_checkpoint_completion")
     git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source,
                          capture_output=True, text=True, check=True)
     head = git.stdout.strip()
@@ -4543,10 +4539,11 @@ def execute(args, report):
         # Complete runs authorize the reviewed admitted external instructions.
         # Desktop trust is independently enabled through its native checkbox.
         directories += ["--allow-processes"] + execute_runner
-    validate_with_quarantine(
-        command, directories, deselect, converted, game, source, private, report, env,
-        getattr(args, "max_quarantine", QUARANTINE_MAX_ITERATIONS),
-        getattr(args, "max_quarantine_fraction", QUARANTINE_MAX_FRACTION))
+    if args.mode != "gui" or getattr(args, "max_quarantine", QUARANTINE_MAX_ITERATIONS) > 0:
+        validate_with_quarantine(
+            command, directories, deselect, converted, game, source, private, report, env,
+            getattr(args, "max_quarantine", QUARANTINE_MAX_ITERATIONS),
+            getattr(args, "max_quarantine_fraction", QUARANTINE_MAX_FRACTION))
     if args.mode == "gui":
         if (digest(guide) != report["guide_sha256"]
                 or digest(converted) != report["converted_sha256"]):

@@ -23,9 +23,15 @@ class SteamGameTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             game_dir = Path(td) / "game"
 
+            captured_script = []
+
             def fake_run(cmd, log_path, stdin_text=None):
+                self.assertEqual(cmd[1], "+runscript")
+                captured_script.append(Path(cmd[2]).read_text(encoding="utf-8"))
                 game_dir.mkdir(parents=True, exist_ok=True)
                 (game_dir / "chitin.key").write_bytes(b"KEY ")
+                (game_dir / "steamapps").mkdir(exist_ok=True)
+                (game_dir / "intro.bik").write_bytes(b"BIK")
                 out = "Success! App '32370' fully installed.\n"
                 log_path.write_text(out, encoding="utf-8")
                 return 0, out
@@ -34,7 +40,10 @@ class SteamGameTest(unittest.TestCase):
                     mock.patch.object(steam_game, "_run_attempt", side_effect=fake_run) as run_mock:
                 steam_game.acquire("k1", game_dir, {"STEAM_USERNAME": "u", "STEAM_PASSWORD": "p"})
                 self.assertEqual(run_mock.call_count, 1)
-                self.assertIn("32370", run_mock.call_args[0][0])
+                self.assertIn("app_update 32370 validate", captured_script[0])
+                self.assertIn('login "u" "p"', captured_script[0])
+                self.assertFalse((game_dir / "steamapps").exists())
+                self.assertFalse((game_dir / "intro.bik").exists())
 
     def test_acquire_stops_on_rate_limit(self):
         with tempfile.TemporaryDirectory() as td:

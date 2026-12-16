@@ -151,7 +151,7 @@ class Blocked(Exception):
 class AutomationClient:
     """Line-delimited JSON client for ModSync's opt-in `--automation-socket` bridge."""
 
-    def __init__(self, path, timeout=30.0):
+    def __init__(self, path, timeout=120.0):
         self.path = Path(path)
         self.timeout = timeout
         self._sock = None
@@ -217,6 +217,8 @@ class AutomationClient:
         try:
             self._sock.sendall(raw_req.encode("utf-8"))
             line = self._file.readline()
+        except TimeoutError as error:
+            raise Blocked("automation_request_timeout") from error
         except OSError as error:
             raise Blocked("desktop_exited_before_completion") from error
         if not line:

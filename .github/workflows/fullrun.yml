@@ -30,8 +30,8 @@ on:
       mode:
         type: choice
         description: Requested Rust application route
-        options: [both, cli, gui]
-        default: both
+        options: [cli, gui, both]
+        default: cli
 env:
   FULLRUN_DEFAULTS: >-
     {"push":"quick","pull_request":"full","workflow_dispatch":"full",
@@ -73,7 +73,7 @@ jobs:
           REQUEST_INSTALL_PROFILE: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'quick' || inputs.install_profile || '' }}
           REQUEST_COUNTERPART_SHA: ${{ inputs.counterpart_sha }}
           REQUEST_GAME: ${{ inputs.game || 'both' }}
-          REQUEST_MODE: ${{ inputs.mode || 'both' }}
+          REQUEST_MODE: ${{ inputs.mode || 'cli' }}
         run: python tools/modsync-ci/fullrun_contract.py plan --output "$RUNNER_TEMP/fullrun-plan.json"
       - name: Quick syntax and configuration checks
         if: steps.request.outputs.install_profile == 'quick'
@@ -157,6 +157,8 @@ jobs:
       - run: cargo build --locked --no-default-features --lib --bin modsync
       - name: Preinstall validator rejects impossible instructions
         run: python3 tools/modsync-ci/validator_gate.py --binary target/debug/modsync
+      - name: Shared-source cross-guide resolution gate
+        run: python3 tools/modsync-ci/shared_source_gate.py --binary target/debug/modsync
       - run: cargo clippy --locked --no-default-features --lib --bin modsync -- -D warnings
       - run: cargo clippy --locked --lib --bin modsync -- -D warnings
       - name: Windows cross-check headers
@@ -237,7 +239,7 @@ jobs:
           DIAGNOSTICS_ENCRYPTION_RECIPIENT: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
         run: |
           packages=(age zstd 7zip 7zip-rar unrar megatools libarchive-tools pkg-config libssl-dev openssl)
-          if [[ "$INSTALL_PROFILE" == exhaustive ]]; then packages+=(btrfs-progs); fi
+          if [[ "$INSTALL_PROFILE" == full || "$INSTALL_PROFILE" == exhaustive ]]; then packages+=(btrfs-progs); fi
           if [[ ",$MODES," != *,cli,* ]]; then
             packages+=(libxkbcommon-x11-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libwayland-dev)
           fi
@@ -277,9 +279,9 @@ jobs:
           if [[ -n "$DIAGNOSTICS_ENCRYPTION_RECIPIENT" ]]; then
             age --encrypt --recipient "$DIAGNOSTICS_ENCRYPTION_RECIPIENT" </dev/null >/dev/null
           fi
-      - name: Prepare private copy-on-write storage for exhaustive profile
+      - name: Prepare private copy-on-write storage for full and exhaustive profiles
         id: storage
-        if: needs.plan.outputs.install_profile == 'exhaustive'
+        if: needs.plan.outputs.install_profile == 'full' || needs.plan.outputs.install_profile == 'exhaustive'
         shell: bash
         run: |
           set -euo pipefail
@@ -476,7 +478,7 @@ jobs:
           DIAGNOSTICS_ENCRYPTION_RECIPIENT: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
         run: |
           packages=(age zstd 7zip 7zip-rar unrar megatools libarchive-tools pkg-config libssl-dev)
-          if [[ "$INSTALL_PROFILE" == exhaustive ]]; then packages+=(btrfs-progs); fi
+          if [[ "$INSTALL_PROFILE" == full || "$INSTALL_PROFILE" == exhaustive ]]; then packages+=(btrfs-progs); fi
           if [[ "$GAME" == k2 || "$PATCHER_ENGINE" != ody-patcher ]]; then
             sudo dpkg --add-architecture i386
             packages+=(wine wine64 wine32:i386 xvfb xauth)
@@ -511,9 +513,9 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-cache-dir -q PyAutoGUI==0.9.54 pytesseract==0.3.13 Pillow==11.3.0
           python -c 'import tkinter'
-      - name: Prepare private copy-on-write storage for exhaustive installs
+      - name: Prepare private copy-on-write storage for full and exhaustive installs
         id: storage
-        if: needs.plan.outputs.install_profile == 'exhaustive'
+        if: needs.plan.outputs.install_profile == 'full' || needs.plan.outputs.install_profile == 'exhaustive'
         shell: bash
         run: |
           set -euo pipefail

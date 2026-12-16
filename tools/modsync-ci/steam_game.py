@@ -63,6 +63,52 @@ def _run_attempt(cmd: list[str], log_path: Path, stdin_text: str | None = None) 
     return proc.returncode, output
 
 
+def _quote_script_arg(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}"'
+
+
+def _write_runscript(
+    work: Path,
+    game_dir: Path,
+    app_id: str,
+    username: str,
+    password: str | None = None,
+    guard_code: str | None = None,
+    no_prompt: bool = False,
+) -> Path:
+    lines = [
+        "@ShutdownOnFailedCommand 1",
+        "@sSteamCmdForcePlatformType windows",
+    ]
+    if no_prompt:
+        lines.append("@NoPromptForPassword 1")
+    lines.append(f"force_install_dir {_quote_script_arg(str(game_dir))}")
+    login_parts = ["login", _quote_script_arg(username)]
+    if password:
+        login_parts.append(_quote_script_arg(password))
+    if guard_code:
+        login_parts.append(_quote_script_arg(guard_code))
+    lines.append(" ".join(login_parts))
+    lines.append(f"app_update {app_id} validate")
+    lines.append("quit")
+    script = work / "steamcmd-run.txt"
+    fd = os.open(script, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+    return script
+
+
+def _strip_unneeded_files(game_dir: Path) -> None:
+    steamapps = game_dir / "steamapps"
+    if steamapps.is_dir():
+        shutil.rmtree(steamapps, ignore_errors=True)
+    for root, _, files in os.walk(game_dir):
+        for name in files:
+            if name.lower().endswith(".bik"):
+                Path(root, name).unlink(missing_ok=True)
+
+
 def _is_installed(rc: int, output: str, app_id: str, game_dir: Path) -> bool:
     return (
         rc == 0
@@ -92,13 +138,20 @@ def acquire(game: str, game_dir: Path, environ: dict[str, str], stagger_seconds:
         work = Path(tmp)
         steamcmd = _bootstrap_steamcmd(work)
         log_path = work / "steamcmd-attempt.log"
-        base_opts = [
-            str(steamcmd),
-            "+@ShutdownOnFailedCommand", "1",
-            "+@sSteamCmdForcePlatformType", "windows",
-            "+force_install_dir", str(game_dir),
-        ]
-        install_args = ["+app_update", app_id, "validate", "+quit"]
+
+        def run_script_attempt(
+            pw: str | None = None,
+            code: str | None = None,
+            no_prompt: bool = False,
+        ) -> tuple[int, str]:
+            script = _write_runscript(
+                work, game_dir, app_id, username,
+                password=pw, guard_code=code, no_prompt=no_prompt,
+            )
+            try:
+                return _run_attempt([str(steamcmd), "+runscript", str(script)], log_path, stdin_text="")
+            finally:
+                script.unlink(missing_ok=True)
 
         rc, out = 1, ""
         if config_vdf_b64:
@@ -107,22 +160,16 @@ def acquire(game: str, game_dir: Path, environ: dict[str, str], stagger_seconds:
             cfg_path = cfg_dir / "config.vdf"
             cfg_path.write_bytes(base64.b64decode(config_vdf_b64))
             os.chmod(cfg_path, 0o600)
-            rc, out = _run_attempt(
-                [*base_opts, "+@NoPromptForPassword", "1", "+login", username, *install_args],
-                log_path,
-                stdin_text="",
-            )
+            rc, out = run_script_attempt(no_prompt=True)
             if _is_installed(rc, out, app_id, game_dir):
+                _strip_unneeded_files(game_dir)
                 print(f"steam_game: installed {game} (AppID {app_id}) via saved session", flush=True)
                 return
 
         if "Rate Limit Exceeded" not in out and password:
-            rc, out = _run_attempt(
-                [*base_opts, "+login", username, *install_args],
-                log_path,
-                stdin_text=password + "\n",
-            )
+            rc, out = run_script_attempt(pw=password)
             if _is_installed(rc, out, app_id, game_dir):
+                _strip_unneeded_files(game_dir)
                 print(f"steam_game: installed {game} (AppID {app_id})", flush=True)
                 return
 
@@ -130,12 +177,9 @@ def acquire(game: str, game_dir: Path, environ: dict[str, str], stagger_seconds:
         for idx, code in enumerate(codes, 1):
             if "Rate Limit Exceeded" in out:
                 break
-            rc, out = _run_attempt(
-                [*base_opts, "+login", username, password, code, *install_args],
-                log_path,
-                stdin_text="",
-            )
+            rc, out = run_script_attempt(pw=password, code=code)
             if _is_installed(rc, out, app_id, game_dir):
+                _strip_unneeded_files(game_dir)
                 print(f"steam_game: installed {game} (AppID {app_id}) with guard code {idx}", flush=True)
                 return
 

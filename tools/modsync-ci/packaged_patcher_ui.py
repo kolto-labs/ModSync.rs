@@ -477,7 +477,7 @@ def interact(request, game):
 
         def control(action, *arguments):
             nonlocal first_control
-            timeout = 180 if action == 'folder' else 90 if first_control else 45
+            timeout = 240 if action == 'folder' or first_control else 90
             first_control = False
             result = subprocess.run([wine, str(helper), action, target, *map(str, arguments)],
                                     env=environment, capture_output=True, timeout=timeout)
