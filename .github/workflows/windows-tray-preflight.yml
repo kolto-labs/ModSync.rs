@@ -1,0 +1,47 @@
+name: Windows tray desktop preflight (branch only)
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Exact current preflight branch commit (40 lowercase hex)
+        required: true
+        type: string
+permissions: {contents: read}
+concurrency:
+  group: windows-tray-preflight-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/cairo/windows-tray-preflight'
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Admit exact workflow source
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          if ($env:EXPECTED_SHA -cnotmatch '^[0-9a-f]{40}$') { throw 'Invalid source SHA' }
+          if ($env:EXPECTED_SHA -cne $env:GITHUB_SHA) { throw 'Dispatch source differs from branch head' }
+          if ($env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) { throw 'Workflow source differs from checkout' }
+          if ($env:RUNNER_ARCH -cne 'X64') { throw 'Requires x64 runner' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - name: Observe interactive desktop and actual local native input
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ inputs.source_sha }}
+        run: |
+          python tools/modsync-ci/windows_tray_preflight.py --expected-sha $env:EXPECTED_SHA --output "$env:RUNNER_TEMP/tray-preflight"
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop preflight blocked; inspect receipt' }
+      - name: Retain source-bound preflight evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-tray-desktop-preflight-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tray-preflight
+          if-no-files-found: error
+          retention-days: 7
