@@ -57,3 +57,10 @@ disposable build and verifies the loaded Gallium module and hash. The runner
 does not install a system display driver. The tested executable is built from
 the unchanged Windows candidate. This receipt covers software OpenGL on the
 hosted VM.
+
+The idle tray step loads explicit individual sharing and close-to-tray settings
+from the isolated fixture. It queries the actual registered Explorer icon and
+its accessibility entry, then clicks the icon with native input to restore a
+minimized ModSync window. This checks ordinary Explorer integration without a
+transfer owner. Close-to-tray during sharing, guarded quit, and Explorer
+restart recovery require a separate interactive transfer proof.

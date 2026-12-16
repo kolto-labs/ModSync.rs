@@ -120,7 +120,7 @@ jobs:
         env:
           PROOF_SHA: ${{ github.event_name == 'push' && github.sha || inputs.proof_sha }}
         run: |
-          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary _tray_app/target/debug/modsync.exe --build-receipt "$env:RUNNER_TEMP/native-desktop/build.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop"
+          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary _tray_app/target/debug/modsync.exe --build-receipt "$env:RUNNER_TEMP/native-desktop/build.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop" --tray-opt-in
           if ($LASTEXITCODE) { throw 'Recorded desktop proof blocked; inspect distinct acceptance states' }
       - name: Retain recording and receipts without release publication
         if: always()

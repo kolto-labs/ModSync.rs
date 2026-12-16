@@ -99,28 +99,29 @@ class Native:
         fn.restype, fn.argtypes = restype, list(args)
         return fn
 
-    def window(self, pid):
+    def window(self, pid, expected_title="ModSync.rs", visible=True):
         windows = []
         callback_type = C.WINFUNCTYPE(W.BOOL, W.HWND, W.LPARAM)
         @callback_type
         def callback(hwnd, _):
             owner = W.DWORD()
             self.api("GetWindowThreadProcessId", W.DWORD, W.HWND, C.POINTER(W.DWORD))(hwnd, C.byref(owner))
-            if owner.value == pid and self.api("IsWindowVisible", W.BOOL, W.HWND)(hwnd):
+            if owner.value == pid and (not visible or self.api("IsWindowVisible", W.BOOL, W.HWND)(hwnd)):
                 title = C.create_unicode_buffer(256)
                 self.api("GetWindowTextW", C.c_int, W.HWND, W.LPWSTR, C.c_int)(hwnd, title, 256)
-                if title.value == "ModSync.rs":
+                if title.value == expected_title:
                     windows.append(int(hwnd))
             return True
         self.api("EnumWindows", W.BOOL, callback_type, W.LPARAM)(callback, 0)
         return windows[0] if windows else None
 
-    def click(self, hwnd, element):
+    def click(self, hwnd, element, foreground=True):
         require(element["enabled"] and not element["offscreen"] and
                 element["width"] > 0 and element["height"] > 0, "UIA target not visible/enabled")
-        self.api("SetForegroundWindow", W.BOOL, W.HWND)(hwnd)
-        time.sleep(0.2)
-        require(self.api("GetForegroundWindow", W.HWND)() == hwnd, "ModSync foreground unavailable")
+        if foreground:
+            self.api("SetForegroundWindow", W.BOOL, W.HWND)(hwnd)
+            time.sleep(0.2)
+            require(self.api("GetForegroundWindow", W.HWND)() == hwnd, "ModSync foreground unavailable")
         class Mouse(C.Structure):
             _fields_ = [("dx", W.LONG), ("dy", W.LONG), ("data", W.DWORD),
                         ("flags", W.DWORD), ("time", W.DWORD), ("extra", C.c_size_t)]
@@ -136,6 +137,88 @@ class Native:
         count = self.api("SendInput", W.UINT, W.UINT, C.POINTER(Input), C.c_int)(2, events, C.sizeof(Input))
         require(count == 2, "native mouse event insertion failed")
         return {"x": x, "y": y, "inserted": count, "target": element}
+
+
+    def tray_rect(self, window):
+        class Guid(C.Structure):
+            _fields_ = [("data1", W.DWORD), ("data2", W.WORD), ("data3", W.WORD),
+                        ("data4", W.BYTE * 8)]
+        class Icon(C.Structure):
+            _fields_ = [("size", W.DWORD), ("window", W.HWND), ("identifier", W.UINT),
+                        ("guid", Guid)]
+        shell = C.WinDLL("shell32")
+        rect = W.RECT()
+        query = shell.Shell_NotifyIconGetRect
+        query.argtypes = [C.POINTER(Icon), C.POINTER(W.RECT)]
+        query.restype = W.LONG
+        icon = Icon(size=C.sizeof(Icon), window=window, identifier=1)
+        if query(C.byref(icon), C.byref(rect)) == 0:
+            return [int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)]
+        return None
+
+    def shell_window(self, window_class):
+        find = self.api("FindWindowW", W.HWND, W.LPCWSTR, W.LPCWSTR)
+        return find(window_class, None)
+
+
+def visible_elements(elements, label):
+    return [item for item in elements if label in item["name"].casefold()
+            and item["enabled"] and not item["offscreen"]
+            and item["width"] > 0 and item["height"] > 0]
+
+
+def prove_idle_tray(native, process, hwnd, output, receipt):
+    until = time.monotonic() + 15
+    icon_rect = None
+    while time.monotonic() < until and process.poll() is None:
+        callback = native.window(process.pid, "ModSync tray", visible=False)
+        icon_rect = native.tray_rect(callback) if callback else None
+        if icon_rect:
+            break
+        time.sleep(0.2)
+    require(icon_rect, "Explorer did not register the opted-in ModSync icon")
+    receipt["tray_registration"] = {"callback_hwnd": callback, "icon_id": 1, "shell_rect": icon_rect}
+    receipt["acceptance"]["explorer_icon_discovery"] = "registered"
+
+    taskbar = native.shell_window("Shell_TrayWnd")
+    require(taskbar, "Explorer taskbar unavailable")
+    elements = tree(taskbar)
+    write(output / "explorer-accessibility.json", elements)
+    targets = visible_elements(elements, "modsync")
+    if not targets:
+        overflow = visible_elements(elements, "show hidden icons")
+        require(len(overflow) == 1, "Expected one Explorer hidden-icons control")
+        receipt["tray_overflow_click"] = native.click(taskbar, overflow[0], foreground=False)
+        until = time.monotonic() + 8
+        while time.monotonic() < until and not targets:
+            for cls in ("TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"):
+                popup = native.shell_window(cls)
+                if popup:
+                    items = tree(popup)
+                    write(output / "explorer-overflow-accessibility.json", items)
+                    targets = visible_elements(items, "modsync")
+                    if targets:
+                        break
+            if not targets:
+                time.sleep(0.25)
+    require(len(targets) == 1, "Explorer did not expose one visible ModSync tray icon")
+    target = targets[0]
+    # Minimize before the click so an already-visible window cannot satisfy Open.
+    minimize = native.api("ShowWindow", W.BOOL, W.HWND, C.c_int)
+    iconic = native.api("IsIconic", W.BOOL, W.HWND)
+    minimize(hwnd, 6)
+    require(iconic(hwnd), "App did not enter the minimized state")
+    receipt["tray_minimized_before_click"] = True
+    receipt["tray_icon_click"] = native.click(taskbar, target, foreground=False)
+    until = time.monotonic() + 10
+    while time.monotonic() < until and process.poll() is None:
+        if native.window(process.pid) == hwnd and not iconic(hwnd):
+            break
+        time.sleep(0.2)
+    require(native.window(process.pid) == hwnd and not iconic(hwnd), "Native Explorer icon click did not restore ModSync")
+    receipt["acceptance"]["explorer_icon_discovery"] = "visible"
+    receipt["acceptance"]["tray_open_from_minimized"] = "verified"
+    receipt["tray_reopened_screenshot"] = screenshot(output / "tray-reopened.png")
 
 
 class Recording:
@@ -192,8 +275,9 @@ def run(args, receipt):
         (private / name).mkdir()
     # First-run telemetry is deliberately absent: require a real GUI refusal.
     settings_file = settings / "settings.json"
-    write(settings_file, {"peerSharing": False, "peerKeepSharing": False,
-                          "peerCloseToTaskbar": False, "peerCloseToTray": False, "peerMode": "off"})
+    write(settings_file, {"peerSharing": args.tray_opt_in, "peerKeepSharing": args.tray_opt_in,
+                          "peerCloseToTaskbar": args.tray_opt_in, "peerCloseToTray": args.tray_opt_in,
+                          "peerMode": "fallback" if args.tray_opt_in else "off"})
     receipt["settings_ownership"] = json.loads(powershell(r"""
 $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $owners = @()
@@ -282,11 +366,14 @@ if ($loaded.Count -ne 1 -or $loaded[0].FileName -ine $env:PROOF_MESA_DLL) { thro
             receipt["opt_out_screenshot"] = screenshot(args.output / "telemetry-off.png")
             require(native.window(process.pid) == hwnd, "app no longer visible after opt-out")
             receipt["acceptance"]["native_app_still_visible"] = "verified"
-            # No guide/transfer owner exists. This slice does not enable tray.
             peer = json.loads(settings_file.read_text(encoding="utf-8-sig"))
-            require(peer.get("peerSharing") is False and peer.get("peerCloseToTray") is False,
-                    "isolated peer opt-out changed")
+            require(all(peer.get(key) is args.tray_opt_in for key in
+                        ("peerSharing", "peerKeepSharing", "peerCloseToTaskbar", "peerCloseToTray")),
+                    "isolated peer settings changed")
             receipt["peer_settings_sha256"] = sha(settings_file)
+            if args.tray_opt_in:
+                receipt["acceptance"]["tray_settings"] = "fixture_opt_in"
+                prove_idle_tray(native, process, hwnd, args.output, receipt)
             receipt["status"] = "passed"
     finally:
         # Keep recording through actual process teardown. Quit lifecycle is not claimed.
@@ -318,6 +405,7 @@ def main():
     parser.add_argument("--proof-sha")
     parser.add_argument("--ffmpeg", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--tray-opt-in", action="store_true")
     args = parser.parse_args()
     args.app_source, args.binary = args.app_source.resolve(), args.binary.resolve()
     if args.bind_build:
