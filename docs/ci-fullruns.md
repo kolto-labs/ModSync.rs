@@ -43,6 +43,15 @@ entries. Neither set intersected its generated counterpart. The counts
 describe baseline inventories. Individual guide steps can also create
 modules or other resources during installation.
 
+The expanded [names-only fixture](https://github.com/kolto-labs/kotor-mcp/pull/91)
+put original files at 15,296 of 15,317 K1 paths and 18,478 of 18,499 K2
+paths in the audited layouts. A separate loaded-resource comparison matched
+entries by resource name, type, source, and module. It matched 14,888 K1 and
+18,047 K2 streamed resource keys, and zero keys within the retail module
+scopes for either game. The generic streamed audio can exercise file
+operations. Patching resources inside a stock module still requires
+original substitutes for the specific archive members and their fields.
+
 In an isolated preparation probe, ModSync validated the bound K2 retail
 recipe with the generated root mounted read-only and an empty archive
 directory. The command returned `Missing K2 Steam executable` and every
