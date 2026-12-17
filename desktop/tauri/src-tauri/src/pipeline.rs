@@ -3,7 +3,7 @@
 //! engine, reporting each mod's state as live events.
 use crate::api::Request;
 use crate::state::{Reply, emit, fail, fail_any, game_of, log, state};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use modsync::{
     Engine, Guide, Settings,
     acquisition::Phase as Acq,
@@ -287,6 +287,7 @@ pub fn start(app: &AppHandle, r: &Request) -> Reply {
         }))
         .unwrap_or_else(|_| Err(anyhow!("The install stopped unexpectedly.")));
         if let Err(error) = result {
+            tally.errors = tally.errors.max(1);
             log(&worker, format!("{error:#}"), "error");
         }
         let st = state(&worker);
@@ -416,7 +417,7 @@ fn run(app: &AppHandle, job: Job, tally: &mut Tally) -> Result<()> {
         }
     }
     // 2. Files.
-    let (skipped, downloads) = download(
+    let downloads = download(
         app,
         &mut guide,
         &mods,
@@ -435,64 +436,36 @@ fn run(app: &AppHandle, job: Job, tally: &mut Tally) -> Result<()> {
         failed.extend(downloads.failed);
         failed.clone()
     };
-    for id in skipped {
-        let outcome = selection::apply(
-            &mut guide.components,
-            None,
-            Action::SetComponent {
-                guid: id.clone(),
-                selected: false,
-            },
-        )?;
-        for removed in outcome
-            .auto_deselected
-            .iter()
-            .filter(|g| !g.eq_ignore_ascii_case(&id))
-        {
-            status(
-                app,
-                removed,
-                "SKIPPED",
-                "Skipped",
-                &format!("Needs {}", name_of(&guide, &id)),
-            );
-        }
-    }
     if cancelled.load(Ordering::Acquire) {
         log(app, "Install stopped.", "warning");
         return Ok(());
     }
-    // Mods whose archive is broken or whose download failed can't be installed,
-    // and neither can anything that needs them (the engine's selection graph).
-    match crate::availability::inspect(app, &guide, &game, &mods, &failed) {
-        Ok(availability) => {
-            let outcome = availability.enforce(&mut guide.components);
-            for id in &outcome.deselected {
-                let reason = availability.reason(id).unwrap_or_default().to_owned();
-                status(app, id, "SKIPPED", "Skipped", &reason);
-                log(
-                    app,
-                    format!("Skipping {}: {reason}", name_of(&guide, id)),
-                    "warning",
-                );
-            }
-            state(app)
-                .lock()
-                .availability
-                .insert(key.clone(), availability);
-            emit(app, json!({"type": "availability", "build_key": key}));
-        }
-        // An incomplete check never changes the selection; the engine's own
-        // checks before installing still stop on a broken archive.
-        Err(error) => log(
-            app,
-            format!("Couldn't check the downloaded archives: {error:#}"),
-            "warning",
-        ),
+    ensure!(
+        tally.manual == 0 && tally.errors == 0,
+        "Some selected downloads need attention. Resolve them and run Check again."
+    );
+    let availability = crate::availability::inspect(app, &guide, &game, &mods, &failed)
+        .context("Couldn't check the selected archives")?;
+    let unavailable = availability.enforce(&mut guide.components);
+    for warning in &unavailable.warnings {
+        log(app, warning, "warning");
     }
-    if !guide.components.iter().any(|c| c.is_selected) {
-        return Ok(());
-    }
+    state(app)
+        .lock()
+        .availability
+        .insert(key.clone(), availability);
+    emit(app, json!({"type": "availability", "build_key": key}));
+    ensure!(
+        unavailable.deselected.is_empty(),
+        "A selected mod is unavailable. Resolve it or change your selection, then run Check again."
+    );
+    ensure!(
+        guide
+            .components
+            .iter()
+            .any(|component| component.is_selected),
+        "Select at least one mod and run Check again."
+    );
     // 3. Steps for mods the build only describes, from their downloads.
     let before = guide.clone();
     crate::drafts::complete(app, &mut guide, &mods, &cancelled);
@@ -623,32 +596,17 @@ pub(crate) fn check_and_install(
         log(app, "The check passed. You can install now.", "success");
         return Ok(());
     }
-    // 5. Install, into the active game install's library when possible.
-    let mut engine = Engine::new_with_case_insensitive_pathing(settings, case_insensitive)?;
-    match crate::library::service_for(app, &roots.game.to_string_lossy()) {
-        Ok(service) => match engine
+    // 5. Exact path matching is an explicit unmanaged engine mode.
+    let engine = Engine::new_with_case_insensitive_pathing(settings, case_insensitive)?;
+    let engine = if case_insensitive {
+        let service = crate::library::service_for(app, &roots.game.to_string_lossy())
+            .context("Couldn't open the active game's mod library")?;
+        engine
             .with_component_checkpoints(true)
-            .with_managed_deployment(service)
-        {
-            Ok(managed) => engine = managed,
-            Err(error) => {
-                log(
-                    app,
-                    format!("Installing without the library: {error:#}"),
-                    "warning",
-                );
-                engine = Engine::new_with_case_insensitive_pathing(
-                    rebuild_settings(app, mods, game, cancelled, paused)?,
-                    case_insensitive,
-                )?;
-            }
-        },
-        Err(error) => log(
-            app,
-            format!("Installing without the library: {error:#}"),
-            "warning",
-        ),
-    }
+            .with_managed_deployment(service)?
+    } else {
+        engine
+    };
     let mut current: Option<String> = None;
     let result = engine.install_observed_report(&prepared, |_| {}, |p| {
         if p.phase == Phase::Paused {
@@ -787,11 +745,11 @@ fn download(
     // The run's stop and pause flags.
     (cancelled, paused): (&Arc<AtomicBool>, &Arc<AtomicBool>),
     tally: &mut Tally,
-) -> Result<(Vec<String>, Downloads)> {
+) -> Result<Downloads> {
     let candidates = selection::download_candidates(&guide.components, Scope::All);
     let mut downloads = Downloads::default();
     if candidates.is_empty() {
-        return Ok((Vec::new(), downloads));
+        return Ok(downloads);
     }
     let options = orch::PlanOptions {
         source_dir: mods.to_path_buf(),
@@ -840,7 +798,6 @@ fn download(
         },
         None,
     )?;
-    let mut skipped = Vec::new();
     // Free Nexus accounts download through the site's "Mod Manager Download" button.
     let mut nexus_clicks = Vec::new();
     for outcome in &report.outcomes {
@@ -854,10 +811,9 @@ fn download(
                     app,
                     json!({"type": "manual", "file_id": outcome.component_guid, "name": name_of(guide, &outcome.component_guid),
                     "folder": mods.display().to_string(),
-                    "readme": format!("Download this mod from {url} and put the archive in {}. Then install again.", mods.display())}),
+                    "readme": format!("Download this mod from {url} and put the archive in {}. Then run Check again.", mods.display())}),
                 );
                 tally.manual += 1;
-                skipped.push(outcome.component_guid.clone());
                 if matches!(
                     modsync::download_hosts::provider(&outcome.registry_url),
                     Ok(modsync::download_hosts::Provider::Nexus)
@@ -869,7 +825,6 @@ fn download(
                 let reason = outcome.error.as_deref().unwrap_or("The download failed.");
                 status(app, &outcome.component_guid, "ERROR", "Error", reason);
                 tally.errors += 1;
-                skipped.push(outcome.component_guid.clone());
                 downloads.failed.insert(
                     outcome.component_guid.to_ascii_lowercase(),
                     reason.to_owned(),
@@ -889,9 +844,7 @@ fn download(
         let _ = orch::record_metadata(guide, &metadata);
     }
     crate::nxm::waiting(app, nexus_clicks);
-    skipped.sort();
-    skipped.dedup();
-    Ok((skipped, downloads))
+    Ok(downloads)
 }
 
 /// What a run's downloads did, for working out which mods can be selected.
