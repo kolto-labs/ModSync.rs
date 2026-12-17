@@ -760,7 +760,7 @@ fn rebuild_settings(
 ) -> Result<Settings> {
     let mut settings = Settings::new(mods, game)?;
     settings.archive = state(app).archive_options();
-    settings.allow_processes = !state(app).lock().ui.block_programs;
+    settings.allow_processes = state(app).lock().ui.allow_programs;
     if let Ok(prefs) = state(app)
         .prefs
         .store()

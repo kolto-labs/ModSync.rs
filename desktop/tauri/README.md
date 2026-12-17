@@ -91,6 +91,8 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custo
 
 The executable is under `src-tauri/target/debug/` unless you set
 `CARGO_TARGET_DIR`. Settings offers a link to the GitHub release notes.
+The built-in OdyPatcher can run without granting external process access. Enable
+external programs in the Patcher settings only for a guide or patcher you trust.
 Desktop release artifacts and signed updates require their own release setup.
 
 To compile on GitHub's macOS and Windows runners, dispatch the existing

@@ -38,8 +38,8 @@ pub struct UiPrefs {
     pub dismissed_conflicts: Vec<String>,
     /// DeadlyStream account name of the saved sign-in.
     pub deadlystream_username: String,
-    /// Let guides run patchers and installer programs (on unless turned off).
-    pub block_programs: bool,
+    /// Opt in to running external patchers and installer programs from guides.
+    pub allow_programs: bool,
     /// Folder for unpacking archives during checks and installs; empty for the
     /// system temporary folder.
     pub scratch_dir: String,

@@ -558,7 +558,7 @@ fn patcher_options(app: &AppHandle) -> Reply {
         .store()
         .and_then(|store| store.patcher_preferences())
         .map_err(fail_any)?;
-    let allow = !st.lock().ui.block_programs;
+    let allow = st.lock().ui.allow_programs;
     Ok(json!({"engine": engine_name(prefs.engine), "allow_programs": allow}))
 }
 
@@ -576,13 +576,10 @@ fn save_patcher_options(app: &AppHandle, r: &Request) -> Reply {
             .save_patcher_preferences(engine, &current.executable.unwrap_or_default())
             .map_err(fail_any)?;
     }
-    let allow = r
-        .body
-        .get("allow_programs")
-        .and_then(Value::as_bool)
-        .unwrap_or(true);
-    st.lock().ui.block_programs = !allow;
-    st.save_ui();
+    if let Some(allow) = r.body.get("allow_programs").and_then(Value::as_bool) {
+        st.lock().ui.allow_programs = allow;
+        st.save_ui();
+    }
     Ok(json!({"ok": true}))
 }
 
