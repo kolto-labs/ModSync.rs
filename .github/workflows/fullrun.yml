@@ -3,9 +3,9 @@ on:
   workflow_dispatch:
     inputs:
       operation:
-        description: Pipeline scope
+        description: Retail qualification or original Steam-free templates
         type: choice
-        options: [full, install]
+        options: [full, install, template]
         default: full
       install_profile:
         description: Retail guide installation coverage
@@ -36,8 +36,16 @@ concurrency:
   group: retail-parity-${{ github.ref_name }}
   cancel-in-progress: false
 jobs:
+  template:
+    name: Qualify original templates
+    if: inputs.operation == 'template'
+    uses: ./.github/workflows/template-install.yml
+    with:
+      game: ${{ inputs.game }}
+
   plan:
     name: Plan requested coverage
+    if: inputs.operation != 'template'
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     outputs:
@@ -628,7 +636,7 @@ jobs:
   result:
     name: Retail installation gate
     needs: [plan, toolkit, lint, production, acquire, install, comparison]
-    if: always()
+    if: ${{ always() && inputs.operation != 'template' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:

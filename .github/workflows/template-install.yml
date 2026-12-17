@@ -9,6 +9,12 @@ on:
         description: Game template to install and compare
         options: [both, k1, k2]
         default: both
+  workflow_call:
+    inputs:
+      game:
+        type: string
+        description: Game template to install and compare
+        default: both
 env:
   FULLRUN_DEFAULTS: >-
     {"push":"quick","pull_request":"full","workflow_dispatch":"full",

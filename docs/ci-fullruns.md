@@ -22,6 +22,16 @@ also require stock modules, stock table rows and talk-table entries, or a
 specific retail executable. Those inputs belong to the retail qualification
 workflow.
 
+## Run original templates from fullrun
+
+Open **Qualify retail guide installs** (`fullrun.yml`) and choose
+`operation=template` with `game=both`, `k1`, or `k2`. This runs the same
+template comparison as the PR check. It installs the pinned `kq-cli` through
+Cargo with `--locked`, generates each selected game root on a GitHub-hosted
+runner, and compares all four app and patcher combinations per game. It needs
+no SteamCMD, retail game files, or dedicated retail runner. The retail profile,
+guide revision, and application mode inputs apply to `full` and `install`.
+
 ## Retail guides
 
 Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
