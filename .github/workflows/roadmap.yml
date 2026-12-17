@@ -1,0 +1,32 @@
+name: Update project roadmap
+
+on:
+  issues:
+    types: [opened, reopened, closed, labeled, unlabeled, edited]
+  pull_request_target:
+    types: [opened, reopened, closed, ready_for_review, converted_to_draft, edited]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */6 * * *'
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: project-roadmap
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'kolto-labs/ModSync.rs' && (github.event_name != 'issues' || github.event.issue.number != 40)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - run: python3 tools/modsync-ci/sync_roadmap.py 40
+        env:
+          GH_TOKEN: ${{ github.token }}
