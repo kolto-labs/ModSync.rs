@@ -69,8 +69,13 @@ and member name in an unfiltered `kq ls` inventory.
 | Physical RIM/ERF members | 20,575 / 20,575 | 12,035 / 12,035 |
 | Physical KEY/BIF members | 25,804 / 25,836 | 18,439 / 18,439 |
 
-The K1 KEY/BIF gaps are 19 room layouts and 13 visibility tables. Each root lacks
-21 projected files, including the retail executables. The inventory
+The K1 KEY/BIF gaps are 19 room layouts and 13 visibility tables. Eleven
+of those layouts reuse a room name, and one lists zero rooms. One visibility
+table has no companion layout. Eleven others list different observer names
+from the rooms in their companion layouts. Preserve the two inventories
+independently when extending the generator.
+
+Each root lacks 21 projected files, including the retail executables. The inventory
 establishes which paths and member names a guide can address. Each
 step still depends on the fields, values, references, or executable
 bytes it reads, as well as the state produced by preceding steps.
