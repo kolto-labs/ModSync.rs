@@ -8,6 +8,7 @@ func record(_ message: String) {
 }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    _ = AXUIElementSetMessagingTimeout(element, 0.5)
     var value: CFTypeRef?
     return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
 }
@@ -33,11 +34,12 @@ func descendants(_ element: AXUIElement, depth: Int) -> [AXUIElement] {
 }
 
 func waitFor<T>(_ reason: String, _ read: () throws -> T?) throws -> T {
-    for _ in 0..<60 {
+    let end = ProcessInfo.processInfo.systemUptime + 20
+    while ProcessInfo.processInfo.systemUptime < end {
         if let value = try read() { return value }
-        let deadline = Date(timeIntervalSinceNow: 0.25)
-        RunLoop.current.run(until: deadline)
-        Thread.sleep(forTimeInterval: max(0, deadline.timeIntervalSinceNow))
+        let next = Date(timeIntervalSinceNow: 0.25)
+        RunLoop.current.run(until: next)
+        Thread.sleep(forTimeInterval: max(0, next.timeIntervalSinceNow))
     }
     throw Failure.timeout(reason)
 }
@@ -162,6 +164,7 @@ func run() throws {
     }
     record("Restored the same ModSync window")
     func choose(_ title: String) throws {
+        record("Selecting native menu item: \(title)")
         let _: Bool = try waitFor("previous sharing menu dismissed") {
             menuItem("Open ModSync") == nil ? true : nil
         }
