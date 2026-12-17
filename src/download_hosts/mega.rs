@@ -11,6 +11,7 @@
 use std::fmt;
 
 mod transfer;
+pub(crate) use transfer::transfer_with_verification;
 pub use transfer::{Resolved, resolve, transfer};
 
 /// Why a MEGA link could not be used. The messages never contain link text.
