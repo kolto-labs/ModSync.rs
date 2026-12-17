@@ -58,6 +58,23 @@ and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
 including the repeated `module.ifo` names. Use the physical inventory
 when generating or comparing individual archives.
 
+The [capsule preview](https://github.com/kolto-labs/kotor-mcp/pull/95)
+writes original game data inside named RIMs. Both patchers used generated
+RIM members to create a destination MOD and apply an edit in each game.
+Use that route to exercise a patch that starts with a stock-named module
+archive. An actual guide still needs the fields, references and assets that
+its selected mods expect.
+
+The [KEY/BIF preview](https://github.com/kolto-labs/kotor-mcp/pull/100)
+also indexes original 2DA data in the generated BIF. A changes file that
+relied on the BIF alone returned `Could not locate resource to patch:
+'portraits.2da'` in both patchers.
+For the fixture guide, read the generated table with
+`kq --no-cache -i ROOT cat portraits.2da --raw` and include those bytes
+as `tslpatchdata/portraits.2da` in the patch archive. In both games, both
+patchers then wrote the same edited table to Override and preserved the
+generated KEY, BIF and all other game files.
+
 In an isolated preparation probe, ModSync validated the bound K2 retail
 recipe with the generated root mounted read-only and an empty archive
 directory. The command returned `Missing K2 Steam executable` and every
