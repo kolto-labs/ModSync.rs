@@ -14,6 +14,12 @@ receipt. The comparison checks the guide, archive, baseline, and installed
 tree hashes for all four lanes per game. Manual runs can select one game.
 Fork PRs run the build and tooling workflows.
 
+The template workflow installs kq at a pinned commit and feeds it a
+[names-only file inventory](../tools/modsync-ci/fixture-layouts) for each
+edition. These inventories list paths from clean PC baselines. Save slots,
+local character exports, and all source file contents are excluded. The
+receipt records the SHA-256 of the inventory used to generate each root.
+
 The template guide exercises archive extraction, copy and move instructions,
 a 2DA cell edit, and an area GFF edit inside a module archive. Exact file
 manifests bound the allowed changes. The roots supply the original

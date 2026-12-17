@@ -235,17 +235,22 @@ def install(args: argparse.Namespace) -> None:
     work = args.work_dir.resolve()
     work.mkdir(mode=0o700, parents=True, exist_ok=False)
     game = work / "game"
-    generated = json.loads(
-        subprocess.check_output(
-            [args.kq, "init-game", "--game", args.game, "--output", game], text=True
-        )
-    )
+    command = [args.kq, "init-game", "--game", args.game, "--output", game]
+    layout_sha256 = None
+    if args.layout is not None:
+        layout = work / "fixture-layout.json"
+        layout.write_bytes(args.layout.read_bytes())
+        layout_sha256 = digest(layout)
+        command += ["--layout", layout]
+    generated = json.loads(subprocess.check_output(command, text=True))
     if (
         generated["game"] != args.game
         or generated["entry_module"] != "study"
         or generated["dry_run"]
     ):
         raise ValueError("kq did not create the requested Sky Study root")
+    if args.layout is not None and not isinstance(generated.get("retail_layout"), dict):
+        raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
 
@@ -344,6 +349,8 @@ def install(args: argparse.Namespace) -> None:
     }
     if desktop_receipt is not None:
         receipt["desktop_completion_receipt_sha256"] = desktop_receipt
+    if layout_sha256 is not None:
+        receipt["layout_sha256"] = layout_sha256
     save_json(work / "receipt.json", receipt)
     print(json.dumps(receipt, sort_keys=True))
 
@@ -355,6 +362,7 @@ def main() -> None:
     parser.add_argument("--game", required=True, choices=("k1", "k2"))
     parser.add_argument("--mode", choices=("cli", "gui"), default="cli")
     parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument("--layout", type=Path, help="names-only kq fixture layout JSON")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
     )
@@ -364,6 +372,8 @@ def main() -> None:
         parser.error("--patcher must be supplied exactly for the holo-patcher backend")
     args.kq = args.kq.resolve(strict=True)
     args.modsync = args.modsync.resolve(strict=True)
+    if args.layout is not None:
+        args.layout = args.layout.resolve(strict=True)
     if args.patcher is not None:
         args.patcher = args.patcher.resolve(strict=True)
     install(args)

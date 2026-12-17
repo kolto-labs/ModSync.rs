@@ -31,7 +31,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: 46018b2a28939e70eaa23a53035911f6660a5684
+      KQ_REV: 06a2f5838bdc3bcba495cf868be7eae93b080539
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -83,6 +83,7 @@ jobs:
               fi
               if ! python3 tools/modsync-ci/template_install.py \
                 --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
+                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" \
                 --game "$GAME" --mode "$mode" --patcher-engine "$patcher" \
                 --work-dir "$RUNNER_TEMP/template-install/$mode-$patcher" "${backend[@]}"; then
                 echo "::error::$GAME / $mode / $patcher failed"
@@ -145,13 +146,14 @@ jobs:
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
               if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
+                      or not receipt.get("layout_sha256")
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
           if receipts.keys() != expected:
               raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
           for game in games:
-              for field in ("guide_sha256", "archive_sha256", "baseline_manifest_sha256",
+              for field in ("guide_sha256", "archive_sha256", "layout_sha256", "baseline_manifest_sha256",
                             "installed_comparison_sha256"):
                   values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
                   if len(values) != 1:
