@@ -30,9 +30,10 @@ build the chosen applications, install, and compare. The default covers both
 games and both application routes. Choose `install_profile=exhaustive`
 for release qualification including the selected movie variants.
 
-The planner records exact engine and guide commits. The guide pin comes from
+The planner records exact engine and guide commits. The engine reads the
+reviewed guide snapshot from `bodencrouch/mod-builds`. The SHA comes from
 `.github/fullrun.json` unless `counterpart_sha` supplies another reviewed
-40-character commit. Acquisition verifies archives once per game. The
+40-character commit in that repository. Acquisition verifies archives once per game. The
 production builder supplies the exact-head binaries. Each selected game and
 application route runs OdyPatcher, HoloPatcher, and the mod-packaged installer
 path, then the comparison and final gate require all requested results.

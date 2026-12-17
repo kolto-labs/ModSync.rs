@@ -128,7 +128,14 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(config["guide_repo_name"], "mod-builds")
         planned = fullrun_contract.plan(config, "example-org/ModSync.rs", "a" * 40)
         self.assertEqual(planned["engine_repository"], "example-org/ModSync.rs")
-        self.assertEqual(planned["guide_repository"], "example-org/mod-builds")
+        self.assertEqual(planned["guide_repository"], "bodencrouch/mod-builds")
+        self.assertEqual(planned["guide_sha"], config["counterpart_sha"])
+        workflow = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
+        for job in ("acquire", "install"):
+            checkout = next(step for step in workflow["jobs"][job]["steps"]
+                            if step.get("name") == "Checkout admitted guides")
+            self.assertEqual(checkout["with"]["repository"], "${{ needs.plan.outputs.guide_repository }}")
+            self.assertEqual(checkout["with"]["ref"], "${{ needs.plan.outputs.guide_sha }}")
     def test_template_plan_binds_pr_and_manual_heads(self):
         main = yaml.load((ROOT / ".github/workflows/template-install.yml").read_text(), Loader=yaml.BaseLoader)
         step = next(s for s in main["jobs"]["plan"]["steps"] if s.get("id") == "request")
