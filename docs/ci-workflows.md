@@ -1,8 +1,8 @@
 # CI workflows, step by step
 
-Every workflow in `.github/workflows`, what starts it, and what each job does in order. For stage credentials and configuration details, see `docs/ci-fullruns.md`.
+Use this table to choose a workflow or interpret a check in a PR. For install inputs and runner setup, see [ModSync installation CI](ci-fullruns.md).
 
-## Itemized list
+## Choose a workflow
 
 | Workflow | File | Started by | Purpose |
 | --- | --- | --- | --- |
@@ -12,7 +12,7 @@ Every workflow in `.github/workflows`, what starts it, and what each job does in
 | Qualify retail guide installs | `fullrun.yml` | manual run | Install pinned retail guides on a dedicated runner and compare each selected application route and patcher. |
 | Build binaries for retail qualification | `production-build.yml` | called from retail qualification, manual run | Produce the exact-commit CLI and desktop binaries consumed by the retail jobs. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |
-| Pages | `pages.yml` | push to `main` (`site/**`), manual run | Validates `site/` links, binds `site/assets/site.js` to the current repository, and deploys to GitHub Pages. |
+| Pages and project roadmap | `pages.yml` | site changes on `main`, project events, schedule, manual run | Deploy the site or refresh the public roadmap. |
 
 ## Install and compare template guides
 
