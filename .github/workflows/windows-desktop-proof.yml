@@ -17,7 +17,7 @@ concurrency:
   group: recorded-windows-desktop-${{ github.ref }}
   cancel-in-progress: false
 env:
-  APP_SHA: 6141d89cb285e1171bb2d0a7e493ccd7c0dc8a44
+  APP_SHA: e57bdae6ec36ca21563c0b1a7ce0a4b47bcfac8c
   CARGO_INCREMENTAL: '0'
   RUSTFLAGS: ''
 jobs:
