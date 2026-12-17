@@ -26,13 +26,6 @@ Inspect `fullrun.log` there. Size the volume for all lane copies and inventory
 snapshots; set a retention policy for the run directories independently of
 GitHub.
 
-To dispatch **Full real-asset filesystem parity** from Actions, use the default
-branch and configure the `modsync-real-assets` GitHub environment with a
-default-branch restriction and required approval. Restrict the
-`modsync-real-assets` runner group to this workflow file on that branch
-(`.github/workflows/fullrun-parity.yml`); labels alone do not isolate a runner. Use an
-isolated runner with the `modsync-fullrun` label and no access by PR or other
-jobs. If workflow-level runner group isolation is unavailable, run the script
-directly instead; do not register the asset machine as a general-purpose
-runner. Actions shows only the outcome or the stage that failed. No artifacts
-are uploaded.
+For the current Actions workflow, see [Retail guide parity](ci-fullruns.md#retail-guides).
+That workflow uses the pinned retail guides and the production CLI and desktop
+routes. Keep its runner group restricted to the workflow on a reviewed branch.
