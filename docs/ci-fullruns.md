@@ -58,14 +58,14 @@ and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
 including the repeated `module.ifo` names. Use the physical inventory
 when generating or comparing individual archives.
 
-The expanded generator through the [layout and visibility preview](https://github.com/kolto-labs/kotor-mcp/pull/124)
+The expanded generator through the [loose resource preview](https://github.com/kolto-labs/kotor-mcp/pull/126)
 produced the following matches in fresh roots. The file counts use the
 input projection for this run. Archive counts match the container path
 and member name in an unfiltered `kq ls` inventory.
 
 | Retail names present in the generated root | K1 | K2 |
 | --- | ---: | ---: |
-| Files at their expected paths | 15,296 / 15,317 | 18,476 / 18,497 |
+| Files at their expected paths | 15,303 / 15,317 | 18,482 / 18,497 |
 | Physical RIM/ERF members | 20,575 / 20,575 | 12,035 / 12,035 |
 | Physical KEY/BIF members | 25,836 / 25,836 | 18,439 / 18,439 |
 
@@ -76,8 +76,13 @@ dependencies in K1 that the projected LYT files reference. Generated VIS
 observers have no edges, and room positions and geometry use original
 fixture values.
 
-Each root lacks 21 projected files, including the retail executables. The inventory
-establishes which paths and member names a guide can address. Each
+The remaining 14 K1 and 15 K2 paths are retail executables or native
+libraries. Both ModSync CLI patchers replaced an original K1 bitmap and
+an original K2 RTF in separate lanes. They preserved the K1 path spelling
+and lowercased the replaced K2 filename. The installed trees agreed
+within each game, including path spelling.
+
+The inventory establishes which paths and member names a guide can address. Each
 step still depends on the fields, values, references, or executable
 bytes it reads, as well as the state produced by preceding steps.
 
