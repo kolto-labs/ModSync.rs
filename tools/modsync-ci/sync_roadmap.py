@@ -8,6 +8,7 @@ from urllib.request import Request, urlopen
 START = "<!-- roadmap:live:start -->"
 END = "<!-- roadmap:live:end -->"
 REQUEST = "roadmap-request"
+AGENT_ACTIVE = "agent-in-progress"
 
 
 def api(path, payload=None):
@@ -37,15 +38,21 @@ def section(items):
         "In review": [],
     }
     for item in sorted(items, key=lambda item: item["number"]):
+        labels = {label["name"] for label in item["labels"]}
         if "pull_request" in item:
             group = "In progress" if item.get("draft") else "In review"
-        elif any(label["name"] == REQUEST for label in item["labels"]):
+        elif AGENT_ACTIVE in labels:
+            group = "In progress"
+        elif REQUEST in labels:
             group = "Planning requests"
         else:
             group = "Open issues"
-        groups[group].append(f'- #{item["number"]} {title(item)}')
+        owners = [assignee["login"] for assignee in item["assignees"]
+                  if re.fullmatch(r"[A-Za-z0-9_-]+", assignee["login"])]
+        owner_text = " (" + ", ".join(owners) + ")" if owners else ""
+        groups[group].append(f'- #{item["number"]} {title(item)}{owner_text}')
     lines = ["## Current work on GitHub",
-             "This section updates from the tracker. Draft PRs are in progress.", ""]
+             "This section updates from the tracker. Draft PRs and explicitly marked agent work are in progress.", ""]
     for group, entries in groups.items():
         lines.extend([f"### {group}", "", *(entries or ["None."]), ""])
     return START + "\n" + "\n".join(lines) + END
