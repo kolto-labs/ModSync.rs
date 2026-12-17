@@ -4354,7 +4354,7 @@ pub fn derive_from_download_link_with_paths(
         nexus_api_base: request.nexus_api_base.clone(),
         deadlystream_base: request.deadlystream_base.clone(),
         mega_api_base: request.mega_api_base.clone(),
-        peer: None,
+        ..Default::default()
     };
 
     let (guide, plan) = if is_nxm {

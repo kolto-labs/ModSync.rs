@@ -1,15 +1,7 @@
 // Client for the app's backend. The routes are served in-process by the
 // ModSync engine through the Tauri `api_request` command, and live events
 // arrive as the `ws-event` window event.
-import { desktopImageUrl, invokeDesktop, isTauri, listenDesktop } from "./tauri";
-
-export interface GameFrontRequest {
-  id: string;
-  url: string;
-  destination: string;
-  name: string;
-}
-
+import { desktopImageUrl, invokeDesktop, listenDesktop } from "./tauri";
 
 export type ModStatus =
   | "PENDING" | "DOWNLOADING" | "EXTRACTING" | "READY" | "INSTALLING"
@@ -322,16 +314,13 @@ export const api = {
   ) =>
     req<{ ok: boolean; total: number; game_path: string }>("/api/install/start", {
       method: "POST",
-      body: JSON.stringify({ build_key, unattended: true, game_path, selected_file_ids,
-        gamefront_browser: isTauri() }),
+      body: JSON.stringify({ build_key, unattended: true, game_path, selected_file_ids }),
     }),
   checkInstall: (build_key: string, game_path: string | undefined, selected_file_ids: string[]) =>
     req<{ ok: boolean; report: CheckReport | null; error?: string | null }>("/api/install/check", {
       method: "POST",
       body: JSON.stringify({ build_key, game_path, selected_file_ids }),
     }),
-  gamefrontRequest: () => req<{ request: GameFrontRequest | null }>("/api/gamefront/request"),
-  gamefrontExternal: () => req<{ ok: boolean; destination: string }>("/api/gamefront/external", { method: "POST" }),
   control: (action: "pause" | "resume" | "stop" | "retry") =>
     req<{ ok: boolean; action: string }>(`/api/install/${action}`, { method: "POST" }),
   recovery: () =>

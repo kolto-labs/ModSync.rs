@@ -186,10 +186,6 @@ fn route(app: &AppHandle, r: &Request) -> Reply {
             Ok(json!({"ok": true}))
         }
         (["api", "update", "open"], _) => crate::extras::open_url(app, &r.q("url"), true),
-        (["api", "gamefront", "request"], _) => Ok(json!({"request": null})),
-        (["api", "gamefront", "external"], _) => {
-            Ok(json!({"ok": true, "destination": state(app).mods_dir()}))
-        }
         (["api", "games", "detect"], _) => detect_games(app),
         (["api", "mod", "info"], _) => crate::extras::mod_info(app, r),
         (["api", "update", "check"], _) => crate::extras::update_check(),

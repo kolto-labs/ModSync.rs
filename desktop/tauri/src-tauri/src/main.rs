@@ -75,11 +75,6 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             api::api_request,
-            extras::open_gamefront,
-            extras::close_gamefront,
-            extras::finish_gamefront,
-            extras::gamefront_account,
-            extras::sign_out_gamefront,
             extras::set_nxm_handler,
         ])
         .build(tauri::generate_context!())

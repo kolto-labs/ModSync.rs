@@ -20,50 +20,6 @@ export function desktopImageUrl(url: string): string {
   return isTauri() ? convertFileSrc(url, "kmm-image") : url;
 }
 
-const GAMEFRONT_OPEN_TIMEOUT_MS = 20_000;
-
-export async function openGameFront(request: {
-  id: string; url: string; destination: string; name: string;
-} | null = null): Promise<void> {
-  if (!isTauri()) throw new Error("The saved GameFront session requires the desktop app.");
-  // A browser window that never answers must not freeze the installer. Give up
-  // waiting so the caller can fall back to the player's regular browser.
-  let timer: number | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(
-      () => reject(new Error("The GameFront window did not respond.")),
-      GAMEFRONT_OPEN_TIMEOUT_MS,
-    );
-  });
-  try {
-    await Promise.race([invoke("open_gamefront", { request }), timeout]);
-  } finally {
-    window.clearTimeout(timer);
-  }
-}
-
-/** Force the GameFront window closed, even if its page is stuck. */
-export async function closeGameFront(): Promise<void> {
-  if (!isTauri()) return;
-  await invoke("close_gamefront");
-}
-
-/** Whether the player is signed in to GameFront (desktop app only). */
-export async function gameFrontSignedIn(): Promise<boolean> {
-  if (!isTauri()) return false;
-  return invoke<boolean>("gamefront_account");
-}
-
-/** Forget the saved GameFront sign-in. */
-export async function signOutGameFront(): Promise<void> {
-  if (!isTauri()) return;
-  await invoke("sign_out_gamefront");
-}
-
-export async function finishGameFront(id: string): Promise<void> {
-  await invoke("finish_gamefront", { id });
-}
-
 /** Claim (or give back) nxm:// links. Only claimed while a free Nexus account's
  * download waits for its click, so other Nexus mod managers keep their links. */
 export async function setNxmHandler(enabled: boolean): Promise<void> {

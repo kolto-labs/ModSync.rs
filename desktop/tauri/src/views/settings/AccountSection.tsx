@@ -5,7 +5,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/ui/avatar";
 import { useT } from "@/lib/i18n";
-import { GameFrontSession } from "@/components/GameFrontSession";
 
 interface AccountSectionProps {
   status: AppStatus | null;
@@ -73,7 +72,6 @@ export function AccountSection({ status, username, onSignIn, onSignOut, addLog }
         </CardContent>
       </Card>
 
-      <GameFrontSession addLog={addLog} />
     </div>
   );
 }

@@ -24,31 +24,6 @@ pub fn open_url(app: &AppHandle, url: &str, releases_default: bool) -> Reply {
     Ok(json!({"ok": true}))
 }
 
-// Window commands the interface calls directly (GameFront session, nxm links).
-// GameFront files are listed as manual downloads, so the session window only
-// opens the site in the player's browser.
-
-#[tauri::command]
-pub fn open_gamefront(app: AppHandle) -> Result<(), String> {
-    open_url(&app, "https://www.gamefront.com/", false)
-        .map(|_| ())
-        .map_err(|e| e["error"].as_str().unwrap_or("error").to_owned())
-}
-
-#[tauri::command]
-pub fn close_gamefront() {}
-
-#[tauri::command]
-pub fn finish_gamefront() {}
-
-#[tauri::command]
-pub fn gamefront_account() -> bool {
-    false
-}
-
-#[tauri::command]
-pub fn sign_out_gamefront() {}
-
 /// Claim or give back nxm:// links (`nxm::set_handler`).
 #[tauri::command]
 pub fn set_nxm_handler(app: AppHandle, enabled: bool) -> Result<(), String> {
