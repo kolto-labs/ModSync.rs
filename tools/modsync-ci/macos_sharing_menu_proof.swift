@@ -3,6 +3,10 @@ import AppKit
 import Darwin
 import Foundation
 
+func record(_ message: String) {
+    fputs(message + "\n", stderr)
+}
+
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
     var value: CFTypeRef?
     return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
@@ -131,7 +135,7 @@ func run() throws {
             }
             return nil
         }
-        print("Original archive reached active sharing")
+        record("Original archive reached active sharing")
     }
     _ = try waitFor("visible ModSync sharing status item", statusItem)
     let control = active ? kAXCloseButtonAttribute : kAXMinimizeButtonAttribute
@@ -139,7 +143,7 @@ func run() throws {
     let _: Bool = try waitFor("ModSync window minimization") {
         (attribute(window, kAXMinimizedAttribute) as? Bool) == true ? true : nil
     }
-    print("Minimized the ModSync window")
+    record("Minimized the ModSync window")
     try click(waitFor("visible sharing status item after minimization", statusItem))
     func menuItem(_ title: String) -> AXUIElement? {
         descendants(statusBar, depth: 5).first {
@@ -151,12 +155,12 @@ func run() throws {
     _ = try waitFor("Pause item") { menuItem("Pause sharing") }
     _ = try waitFor("Resume item") { menuItem("Resume sharing") }
     _ = try waitFor("Quit item") { menuItem("Quit ModSync") }
-    print("Verified Open, Pause, Resume and Quit in the native sharing menu")
+    record("Verified Open, Pause, Resume and Quit in the native sharing menu")
     try click(open)
     let _: Bool = try waitFor("same window restored") {
         (attribute(window, kAXMinimizedAttribute) as? Bool) == false ? true : nil
     }
-    print("Restored the same ModSync window")
+    record("Restored the same ModSync window")
     func choose(_ title: String) throws {
         let _: Bool = try waitFor("previous sharing menu dismissed") {
             menuItem("Open ModSync") == nil ? true : nil
@@ -172,16 +176,16 @@ func run() throws {
         let _: Bool = try waitFor("archive paused") {
             descendants(window, depth: 14).contains { label($0).hasPrefix("Paused: ") } ? true : nil
         }
-        print("Paused the active archive from the AppKit menu")
+        record("Paused the active archive from the AppKit menu")
         try choose("Resume sharing")
         let _: Bool = try waitFor("archive sharing after resume") { archiveIsSharing() ? true : nil }
-        print("Resumed the active archive from the AppKit menu")
+        record("Resumed the active archive from the AppKit menu")
         try activate("Raw document")
         _ = try waitFor("raw guide editor") { button("Render current guide") }
         try choose("Quit ModSync")
         try activate("Keep open")
         _ = try waitFor("quit guard dismissed") { button("Keep open") == nil ? true : nil }
-        print("Cancelled guarded Quit while sharing")
+        record("Cancelled guarded Quit while sharing")
         try choose("Quit ModSync")
         try activate("Stop and close")
     } else {
@@ -191,7 +195,7 @@ func run() throws {
         if target.isTerminated { return true }
         return Darwin.kill(target.processIdentifier, 0) == -1 && errno == ESRCH ? true : nil
     }
-    print(active ? "Confirmed guarded Quit and stopped the active desktop app" : "Quit the idle desktop app from the sharing menu")
+    record(active ? "Confirmed guarded Quit and stopped the active desktop app" : "Quit the idle desktop app from the sharing menu")
 }
 do {
     try run()

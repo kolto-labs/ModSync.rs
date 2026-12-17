@@ -109,7 +109,18 @@ jobs:
             -f avfoundation -capture_cursor 1 -framerate 12 -i "$screen:none" \
             -c:v libx264 -pix_fmt yuv420p -preset ultrafast "$proof/desktop.mkv" >"$proof/recorder.log" 2>&1 &
           capture=$!
-          finish_capture() { kill -INT "$capture" 2>/dev/null || true; wait "$capture" || true; }
+          finish_capture() {
+            kill -INT "$capture" 2>/dev/null || true
+            for _ in {1..50}; do
+              kill -0 "$capture" 2>/dev/null || break
+              sleep 0.2
+            done
+            if kill -0 "$capture" 2>/dev/null; then
+              echo 'Recorder did not finish after SIGINT' >> "$proof/recorder.log"
+              kill -KILL "$capture" 2>/dev/null || true
+            fi
+            wait "$capture" || true
+          }
           trap finish_capture EXIT
           for _ in {1..50}; do
             if grep -q '^progress=continue$' "$proof/capture-progress.txt" 2>/dev/null; then break; fi
@@ -125,12 +136,34 @@ jobs:
           app_pid=$!
           printf '%s\n' "$app_pid" > "$proof/app-pid.txt"
           result=0
-          "$RUNNER_TEMP/modsync-input" --active "$app_pid" 2>&1 | tee "$proof/actions.log" || result=$?
-          if [ "$result" -eq 0 ]; then wait "$app_pid" || result=$?; fi
+          python3 - "$RUNNER_TEMP/modsync-input" "$app_pid" 2>&1 <<'PY' | tee "$proof/actions.log" || result=$?
+          import subprocess
+          import sys
+
+          try:
+              result = subprocess.run([sys.argv[1], "--active", sys.argv[2]], timeout=180)
+          except subprocess.TimeoutExpired:
+              print("Native input exceeded 180 seconds", file=sys.stderr)
+              sys.exit(124)
+          sys.exit(result.returncode)
+          PY
+          if [ "$result" -eq 0 ]; then
+            for _ in {1..50}; do
+              kill -0 "$app_pid" 2>/dev/null || break
+              sleep 0.2
+            done
+            if kill -0 "$app_pid" 2>/dev/null; then
+              echo 'Native Quit left the launched process running' | tee -a "$proof/actions.log"
+              result=1
+            else
+              wait "$app_pid" || result=$?
+            fi
+          fi
           shasum -a 256 "$proof/workspace/tray-proof.zip" > "$proof/fixture-after.sha256"
           test "$(cut -d ' ' -f 1 "$proof/fixture-after.sha256")" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$proof/fixture.json")"
           finish_capture
           trap - EXIT
+          if [ "$result" -ne 0 ]; then kill -TERM "$app_pid" 2>/dev/null || true; fi
           ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -f null -
           ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -c copy -movflags +faststart "$proof/desktop.mp4"
           shasum -a 256 "$proof/desktop.mp4" > "$proof/desktop.sha256"
