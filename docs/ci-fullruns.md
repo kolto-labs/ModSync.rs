@@ -2,30 +2,21 @@
 
 ## Pull requests
 
-**ModSync CI** (`modsync-ci.yml`) checks the exact PR head. Same-repository PRs
-run both original Odyssey templates. Each game job generates fresh roots
-with the pinned `kq` revision and runs four installations: CLI and desktop
-with OdyPatcher and HoloPatcher. Each installation has its own work directory
-and receipt. The comparison job requires all eight receipts and checks the
-guide, archive, baseline, and installed tree hashes for each game.
+| Workflow | When it runs | What a pass tells you |
+| --- | --- | --- |
+| Build and lint ModSync (`rust-build.yml`) | Every PR or manual run | The locked Rust CLI builds, both feature sets pass Linux and Windows Clippy, and the validator and shared-source checks pass. |
+| Test CI tooling (`ci-tooling.yml`) | Every PR or manual run | The Python CI helpers pass their test suite and Actionlint accepts the workflow files. |
+| Install and compare template guides (`template-install.yml`) | Same-repository PRs or manual run | CLI and desktop installs on each selected original Odyssey template agree across OdyPatcher and HoloPatcher. |
 
-| Check | Responsibility |
-| --- | --- |
-| Plan requested coverage | Record the engine SHA and requested game and operation. |
-| Tooling contracts | Run the Python CI tooling suite and Actionlint. |
-| Rust lint and build gates | Check formatting, build the CLI, run the validator and shared-source checks, and run Linux and Windows Clippy for both feature sets. |
-| Template install (K1/K2) | Run the four installations for that game. |
-| Compare original guide outputs | Verify all expected receipts and compare output trees across routes and patchers. |
-| PR installation gate | Fail if any required job was skipped, cancelled, or failed. |
-
-Fork PRs run tooling and Rust checks only. Branch pushes no longer start
-a duplicate check run. Use the workflow's manual `check` operation to
-run those checks on a branch outside a PR, or `template` to run the
-original guide on one or both games.
+Each workflow checks out the exact PR head. Template installs use fresh roots
+from the pinned `kq` revision. Every app and patcher combination has its own
+receipt. The comparison checks the guide, archive, baseline, and installed
+tree hashes for all four lanes per game. Manual runs can select one game.
+Fork PRs run the build and tooling workflows.
 
 ## Retail guides
 
-Dispatch **Retail guide parity** (`fullrun.yml`) on a reviewed engine
+Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
 revision. Both dispatch operations, `full` and `install`, acquire inputs,
 build the chosen applications, install, and compare. The default covers both
 games and both application routes. Choose `install_profile=exhaustive`

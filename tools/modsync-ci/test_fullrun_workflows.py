@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class WorkflowGraph(unittest.TestCase):
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
-        self.assertEqual(files, {"modsync-ci.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
+        self.assertEqual(files, {"template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
 
     def test_every_local_workflow_action_and_python_entrypoint_exists(self):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
@@ -129,8 +129,8 @@ class WorkflowGraph(unittest.TestCase):
         planned = fullrun_contract.plan(config, "example-org/ModSync.rs", "a" * 40)
         self.assertEqual(planned["engine_repository"], "example-org/ModSync.rs")
         self.assertEqual(planned["guide_repository"], "example-org/mod-builds")
-    def test_event_defaults_bind_pr_and_manual_check_heads(self):
-        main = yaml.load((ROOT / ".github/workflows/modsync-ci.yml").read_text(), Loader=yaml.BaseLoader)
+    def test_template_plan_binds_pr_and_manual_heads(self):
+        main = yaml.load((ROOT / ".github/workflows/template-install.yml").read_text(), Loader=yaml.BaseLoader)
         step = next(s for s in main["jobs"]["plan"]["steps"] if s.get("id") == "request")
         defaults = json.loads(main["env"]["FULLRUN_DEFAULTS"])
         self.assertEqual(defaults["pull_request"], "full")
@@ -140,15 +140,13 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(template["if"], "needs.plan.outputs.operation == 'template'")
         self.assertEqual(template["strategy"]["matrix"]["game"], "${{ fromJSON(needs.plan.outputs.games) }}")
         self.assertRegex(template["env"]["KQ_REV"], r"^[0-9a-f]{40}$")
-        self.assertEqual(main["jobs"]["template_comparison"]["needs"], "template_install")
+        self.assertEqual(main["jobs"]["template_comparison"]["needs"], ["plan", "template_install"])
         for event, head_repo, requested, base, expected, profile in (
                 ("pull_request", None, "", "feature", "template", "full"),
                 ("pull_request", None, "", "main", "template", "full"),
                 ("pull_request", None, "", "release/v1", "template", "full"),
-                ("pull_request", "fork/ModSync.rs", "", "feature", "check", "quick"),
                 ("workflow_dispatch", None, "", "feature", "template", "full"),
-                ("workflow_dispatch", None, "template", "feature", "template", "full"),
-                ("workflow_dispatch", None, "check", "feature", "check", "full")):
+                ("workflow_dispatch", None, "template", "feature", "template", "full")):
             repository = repo_identity.resolve_engine_repository()
             pr_repo = repository if head_repo is None else head_repo
             context = {"github.event_name": event, "github.repository": repository,
@@ -200,14 +198,17 @@ class WorkflowGraph(unittest.TestCase):
                                   event="pull_request", trusted_pull_request=False)
 
     def test_pr_ci_excludes_retail_jobs_and_duplicate_pushes(self):
-        ci = yaml.load((ROOT / ".github/workflows/modsync-ci.yml").read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(set(ci["on"]), {"pull_request", "workflow_dispatch"})
-        self.assertEqual(ci["on"]["workflow_dispatch"]["inputs"]["operation"]["options"], ["template", "check"])
-        self.assertEqual(ci["concurrency"]["cancel-in-progress"], "true")
-        self.assertEqual(set(ci["jobs"]), {
-            "plan", "toolkit", "lint", "template_install", "template_comparison", "result",
-        })
-        self.assertEqual(set(ci["jobs"]["result"]["needs"]), set(ci["jobs"]) - {"result"})
+        expected_jobs = {
+            "rust-build.yml": {"lint"},
+            "ci-tooling.yml": {"toolkit"},
+            "template-install.yml": {"plan", "template_install", "template_comparison"},
+        }
+        for file, jobs in expected_jobs.items():
+            with self.subTest(workflow=file):
+                ci = yaml.load((ROOT / ".github/workflows" / file).read_text(), Loader=yaml.BaseLoader)
+                self.assertEqual(set(ci["on"]), {"pull_request", "workflow_dispatch"})
+                self.assertEqual(set(ci["jobs"]), jobs)
+                self.assertEqual(ci["concurrency"]["cancel-in-progress"], "true")
         retail = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(retail["on"]), {"workflow_dispatch"})
         self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["mode"]["default"], "both")
@@ -278,13 +279,13 @@ class WorkflowGraph(unittest.TestCase):
         self.assertIn("steps.seal.outputs.retained == 'true'", upload["if"])
         self.assertEqual(upload["with"]["path"], "${{ steps.seal.outputs.path }}")
     def test_no_test_target_compilation_was_added_to_fullrun_workflows(self):
-        for name in ("modsync-ci.yml", "fullrun.yml", "production-build.yml"):
+        for name in ("template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml"):
             path = ROOT / ".github/workflows" / name
             text = path.read_text()
             self.assertNotRegex(text, r"cargo(?: \+\S+)? (?:test|nextest)\b|--all-targets")
 
     def test_lint_omits_unused_gui_debug_build_and_keeps_validator_and_clippy_gates(self):
-        main = yaml.load((ROOT / ".github/workflows/modsync-ci.yml").read_text(), Loader=yaml.BaseLoader)
+        main = yaml.load((ROOT / ".github/workflows/rust-build.yml").read_text(), Loader=yaml.BaseLoader)
         runs = [step.get("run", "").strip() for step in main["jobs"]["lint"]["steps"] if "run" in step]
         self.assertIn("cargo build --locked --no-default-features --lib --bin modsync", runs)
         self.assertNotIn("cargo build --locked --lib --bin modsync", runs)

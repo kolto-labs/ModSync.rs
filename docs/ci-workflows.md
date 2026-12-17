@@ -6,25 +6,23 @@ Every workflow in `.github/workflows`, what starts it, and what each job does in
 
 | Workflow | File | Started by | Purpose |
 | --- | --- | --- | --- |
-| ModSync CI | `modsync-ci.yml` | pull request, manual run | Runs tooling and Rust checks and compares both application routes and patchers on the original K1/K2 templates. |
-| Retail guide parity | `fullrun.yml` | manual run | Acquires verified archives and compares retail installs on a dedicated runner with local game roots. |
-| Exact-head production application builds | `production-build.yml` | called by `fullrun.yml`, manual run | Builds the CLI and GUI release binaries from the exact commit under test in a clean environment. |
+| Build and lint ModSync | `rust-build.yml` | PR, manual run | Compile the locked CLI and check Rust on Linux and Windows. Also exercises preinstall validation and shared-source resolution. |
+| Test CI tooling | `ci-tooling.yml` | PR, manual run | Test the Python helpers that drive CI and validate GitHub Actions syntax. |
+| Install and compare template guides | `template-install.yml` | same-repository PR, manual run | Install original K1/K2 template guides through CLI and desktop and compare output across both patchers. |
+| Qualify retail guide installs | `fullrun.yml` | manual run | Install pinned retail guides on a dedicated runner and compare each selected application route and patcher. |
+| Build binaries for retail qualification | `production-build.yml` | called from retail qualification, manual run | Produce the exact-commit CLI and desktop binaries consumed by the retail jobs. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |
 | Pages | `pages.yml` | push to `main` (`site/**`), manual run | Validates `site/` links, binds `site/assets/site.js` to the current repository, and deploys to GitHub Pages. |
 
-## ModSync CI
+## Install and compare template guides
 
-The planner records the exact head and test scope. Tooling contracts run the
-Python suite and Actionlint. The Rust job runs formatting, the production CLI
-build, validator and shared-source checks, and the Linux and Windows Clippy
-matrix. These checks also run on fork PRs and manual `check` dispatches.
+Each selected game has one job that builds both application variants and
+installs the original guide with both patchers. Each installation gets a
+fresh game root. The comparison check requires all expected receipts and
+compares the baseline and installed tree hashes. Fork PRs run the separate
+build and tooling workflows.
 
-Each selected template game has one job. It builds both application variants
-and uses a fresh game root per app and patcher combination. The comparison
-requires every expected receipt and checks the baseline and installed tree
-hashes. The PR installation gate requires every job in the requested scope.
-
-## Retail guide parity
+## Qualify retail guide installs
 
 1. Record exact engine and guide revisions and require a dedicated retail runner.
 2. Run tooling and Rust checks, build the selected applications, and acquire the
@@ -37,7 +35,7 @@ hashes. The PR installation gate requires every job in the requested scope.
 
 See [ModSync installation CI](ci-fullruns.md) for inputs and runner setup.
 
-## Exact-head production application builds
+## Build binaries for retail qualification
 
 File: `.github/workflows/production-build.yml`. Started by: called by `fullrun.yml`, manual run.
 

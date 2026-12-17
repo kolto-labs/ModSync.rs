@@ -1,4 +1,4 @@
-name: Retail guide parity
+name: Qualify retail guide installs
 on:
   workflow_dispatch:
     inputs:
