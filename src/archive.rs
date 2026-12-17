@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 use std::{
     collections::BTreeSet,
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -368,11 +368,17 @@ fn process(
         files: Vec::new(),
     };
     let mut file = crate::paths::open_regular_read(path)?;
-    let mut signature = [0u8; 8];
-    let n = file.read(&mut signature)?;
-    let signature = &signature[..n];
+    let signature = read_header(&mut file)?;
     file.rewind()?;
     if signature.starts_with(b"Rar!\x1a\x07") {
+        // UnRAR's permissive open mode also accepts a bare RAR4 marker.
+        // Require enough bytes for the marker and the mandatory main header.
+        let minimum = if signature.starts_with(b"Rar!\x1a\x07\x00") {
+            7 + 13
+        } else {
+            8 + 8
+        };
+        ensure!(signature.len() >= minimum, "Truncated RAR archive header");
         let headers = rar_header_inventory(path);
         let mut archive = unrar::Archive::new(path).open_for_processing()?;
         let mut index = 0;
@@ -485,21 +491,30 @@ fn process(
             },
         )?;
     } else if signature.starts_with(b"\x1f\x8b") {
-        let gzip = flate2::read::MultiGzDecoder::new(file);
+        let mut gzip = flate2::read::MultiGzDecoder::new(file);
         let modified = gzip
             .header()
             .map(|header| header.mtime())
             .filter(|seconds| *seconds != 0)
             .map(|seconds| timestamps::unix(u64::from(seconds)))
             .transpose()?;
-        let mut reader = BufReader::new(gzip);
-        let header = reader.fill_buf()?;
-        if name.to_string_lossy().to_lowercase().ends_with(".tar.gz")
+        let prefix = read_header(&mut gzip)?;
+        let declares_tar = name
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".tar.gz")
             || name
                 .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("tgz"))
-            || header.get(257..262) == Some(b"ustar")
-        {
+                .is_some_and(|e| e.eq_ignore_ascii_case("tgz"));
+        let is_tar = declares_tar || has_tar_magic(&prefix);
+        if is_tar {
+            ensure!(
+                valid_tar_header(&prefix),
+                "Invalid TAR header in GZip archive"
+            );
+        }
+        let mut reader = std::io::Cursor::new(prefix).chain(gzip);
+        if is_tar {
             read_tar(&mut reader, &mut output)?;
             // Consume the gzip trailer, including its CRC.
             std::io::copy(&mut reader, &mut std::io::sink())?;
@@ -510,10 +525,12 @@ fn process(
                 .ok_or_else(|| anyhow::anyhow!("GZip needs a filename"))?;
             output.add(name, None, modified, &mut reader)?;
         }
-    } else if name
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("tar"))
+    } else if has_tar_magic(&signature)
+        || name
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("tar"))
     {
+        ensure!(valid_tar_header(&signature), "Invalid TAR header");
         read_tar(file, &mut output)?;
     } else {
         bail!(
@@ -527,6 +544,65 @@ fn process(
         expanded_bytes: output.total,
     })
 }
+const TAR_BLOCK_SIZE: usize = 512;
+
+fn read_header(reader: impl Read) -> Result<Vec<u8>> {
+    let mut header = Vec::with_capacity(TAR_BLOCK_SIZE);
+    reader
+        .take(TAR_BLOCK_SIZE as u64)
+        .read_to_end(&mut header)?;
+    Ok(header)
+}
+
+fn has_tar_magic(header: &[u8]) -> bool {
+    matches!(header.get(257..263), Some(b"ustar\0" | b"ustar "))
+}
+
+fn valid_tar_header(header: &[u8]) -> bool {
+    if header.len() != TAR_BLOCK_SIZE || header[0] == 0 {
+        return false;
+    }
+    let record = tar::Header::from_byte_slice(header);
+    let calculated = header[..148]
+        .iter()
+        .chain(&header[156..])
+        .map(|byte| u32::from(*byte))
+        .sum::<u32>()
+        + 8 * u32::from(b' ');
+    record.cksum().is_ok_and(|stored| stored == calculated)
+}
+
+/// Archive declarations and recognized container signatures both require verification.
+pub(crate) fn verify_acquired(
+    path: &Path,
+    name: &Path,
+    has_authored_hash: bool,
+    options: &Options,
+    cancelled: &AtomicBool,
+) -> Result<()> {
+    ensure!(
+        !cancelled.load(Ordering::Relaxed),
+        "Archive operation cancelled"
+    );
+    if !has_authored_hash || is_archive_filename(name) {
+        return verify(path, name, options, cancelled);
+    }
+    let header = read_header(crate::paths::open_regular_read(path)?)?;
+    // A hash-pinned executable can be an authorized loose installer.
+    // Keep its content-hash check separate from the embedded 7z route.
+    if matches!(
+        header.get(..4),
+        Some(b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08")
+    ) || header.starts_with(b"Rar!\x1a\x07")
+        || header.starts_with(b"7z\xbc\xaf\x27\x1c")
+        || header.starts_with(b"\x1f\x8b")
+        || has_tar_magic(&header)
+    {
+        verify(path, name, options, cancelled)?;
+    }
+    Ok(())
+}
+
 fn read_tar(reader: impl Read, output: &mut Output<'_>) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries()? {

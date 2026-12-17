@@ -173,10 +173,7 @@ fn existing_valid(
     {
         return false;
     }
-    if expected.is_some() && !archive::is_archive_filename(path) {
-        return true;
-    }
-    archive::verify(path, path, options, cancelled).is_ok()
+    archive::verify_acquired(path, path, expected.is_some(), options, cancelled).is_ok()
 }
 
 fn sources_for(
@@ -2188,16 +2185,19 @@ fn adopt_present(
         }
         _ => {}
     }
-    if archive::is_archive_filename(path) || target.expected_sha256.is_none() {
-        archive::verify(path, path, &context.settings.archive, context.cancelled).map_err(
-            |error| {
-                format!(
-                    "The present file {} failed verification: {error:#}",
-                    path.display()
-                )
-            },
-        )?;
-    }
+    archive::verify_acquired(
+        path,
+        path,
+        target.expected_sha256.is_some(),
+        &context.settings.archive,
+        context.cancelled,
+    )
+    .map_err(|error| {
+        format!(
+            "The present file {} failed verification: {error:#}",
+            path.display()
+        )
+    })?;
     Ok(Acquired {
         path: path.clone(),
         sha256: actual,
