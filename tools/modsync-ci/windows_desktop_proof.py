@@ -16,7 +16,7 @@ import uuid
 
 from windows_tray_preflight import require, screenshot
 
-APP_SHA = "e57bdae6ec36ca21563c0b1a7ce0a4b47bcfac8c"
+APP_SHA = "98884be52673b887a9d67e04cc23a12dec20b2fa"
 BUILD_COMMAND = "cargo +1.95.0 build --locked --lib --bin modsync -j2"
 
 
