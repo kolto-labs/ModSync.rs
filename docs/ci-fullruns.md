@@ -14,6 +14,14 @@ receipt. The comparison checks the guide, archive, baseline, and installed
 tree hashes for all four lanes per game. Manual runs can select one game.
 Fork PRs run the build and tooling workflows.
 
+The template guide exercises archive extraction, copy and move instructions,
+a 2DA cell edit, and an area GFF edit inside a module archive. Exact file
+manifests bound the allowed changes. The roots supply the original
+`study` module and its own tables, scripts, and assets. Retail guides can
+also require stock modules, stock table rows and talk-table entries, or a
+specific retail executable. Those inputs belong to the retail qualification
+workflow.
+
 ## Retail guides
 
 Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
