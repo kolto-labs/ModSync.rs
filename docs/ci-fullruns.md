@@ -58,6 +58,16 @@ and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
 including the repeated `module.ifo` names. Use the physical inventory
 when generating or comparing individual archives.
 
+For 2DA patches, the [shaped table fixture](https://github.com/kolto-labs/kotor-mcp/pull/106)
+now supplies ordered column names and row labels with blank cells.
+A survey of patch configurations in the cached ZIP archives found
+100 K1 and 324 K2 direct row selections with matching table shapes.
+One shared selector, row 10 and the `impactscript` column in
+`spells.2da`, passed through both CLI patcher backends using original
+fixture data. This checks column and row selection and preservation of
+other cells. Patches that look up existing values or cross-table
+references still require authored data for those dependencies.
+
 The [capsule preview](https://github.com/kolto-labs/kotor-mcp/pull/95)
 writes original game data inside named RIMs. Both patchers used generated
 RIM members to create a destination MOD and apply an edit in each game.
