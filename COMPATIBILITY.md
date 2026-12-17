@@ -1,5 +1,12 @@
 # Compatibility and proof boundaries
 
+The Tauri desktop client shares the Rust engine with the CLI. See the
+[desktop build instructions](desktop/tauri/README.md) for its separate build.
+Engine and CLI verification applies to the shared engine. Packaged installs,
+desktop recovery, and accessibility still require native acceptance on each
+supported operating system.
+
+
 ## Original Odyssey template installs
 
 Same-repository pull requests and the default manual `template` operation

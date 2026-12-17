@@ -315,6 +315,21 @@ jobs:
       - run: cargo clippy --locked --no-default-features --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
       - run: cargo clippy --locked --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
 
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/tauri/package-lock.json
+      - name: Build Tauri desktop with its embedded interface
+        working-directory: desktop/tauri
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
+          npm ci --no-audit --no-fund
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          npm run build
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+
   production:
     needs: plan
     if: ${{ needs.plan.outputs.install_profile != 'quick' && (needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install') }}
