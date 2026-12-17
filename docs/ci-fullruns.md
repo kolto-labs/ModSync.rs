@@ -109,6 +109,15 @@ room names across the two resources. Both patchers updated two fields
 of an indexed ARE room in each game. A separate archive containing the
 same ARE name stayed byte-identical.
 
+The [placed instance preview](https://github.com/kolto-labs/kotor-mcp/pull/115)
+preserves the ordered creature, door, and placeable template references
+from 117 K1 and 82 K2 GITs. All 11,305 references have a generated target
+name in the module or BIF inventory. Both patchers verified indexed GIT
+edits, including changing the second of two placeables with the same
+template reference. The generated records use neutral positions and
+empty door links. Stock placement and blueprint behavior still need
+authored fixtures where a guide depends on them.
+
 The [KEY/BIF preview](https://github.com/kolto-labs/kotor-mcp/pull/100)
 also indexes original 2DA data in the generated BIF. A changes file that
 relied on the BIF alone returned `Could not locate resource to patch:
