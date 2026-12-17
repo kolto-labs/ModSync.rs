@@ -158,6 +158,9 @@ func run() throws {
     }
     print("Restored the same ModSync window")
     func choose(_ title: String) throws {
+        let _: Bool = try waitFor("previous sharing menu dismissed") {
+            menuItem("Open ModSync") == nil ? true : nil
+        }
         try click(waitFor("sharing status item after reopen", statusItem))
         try click(waitFor(title) {
             guard let row = menuItem(title), (attribute(row, kAXEnabledAttribute) as? Bool) == true else { return nil }
@@ -166,9 +169,13 @@ func run() throws {
     }
     if active {
         try choose("Pause sharing")
+        let _: Bool = try waitFor("archive paused") {
+            descendants(window, depth: 14).contains { label($0).hasPrefix("Paused: ") } ? true : nil
+        }
+        print("Paused the active archive from the AppKit menu")
         try choose("Resume sharing")
         let _: Bool = try waitFor("archive sharing after resume") { archiveIsSharing() ? true : nil }
-        print("Paused and resumed the active archive from the AppKit menu")
+        print("Resumed the active archive from the AppKit menu")
         try activate("Raw document")
         _ = try waitFor("raw guide editor") { button("Render current guide") }
         try choose("Quit ModSync")
