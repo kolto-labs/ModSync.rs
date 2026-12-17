@@ -28,6 +28,7 @@ FIXTURE_DLG = "fixture_talk.dlg"
 FIXTURE_LINE = b"An original patch caption."
 TLK_HEADER = struct.Struct("<8sIII")
 TLK_RECORD = struct.Struct("<I16sIIIII")
+RETAIL_BINARY_EXTENSIONS = {".asi", ".dll", ".exe", ".flt", ".m3d"}
 NOTICES = (
     ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
     ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
@@ -109,8 +110,12 @@ class StructuredPatch:
 
 
 def overlay_fixture(layout: dict, game: str) -> None:
-    """Add original patch targets to the public names-only filename layout."""
+    """Add the original guide's patch targets to the projected inventory."""
     layout["files"].extend([FIXTURE_MODULE, FIXTURE_BIF])
+    fixture_bif_members = [FIXTURE_TABLE]
+    if not any(name.casefold() == "nwscript.nss"
+               for members in layout.get("bif_members", {}).values() for name in members):
+        fixture_bif_members.append("nwscript.nss")
     additions = {
         "capsule_members": {
             FIXTURE_MODULE: [
@@ -131,7 +136,7 @@ def overlay_fixture(layout: dict, game: str) -> None:
                 "replies": [[], [{"index": 1}]],
             }},
         },
-        "bif_members": {FIXTURE_BIF: [FIXTURE_TABLE, "nwscript.nss"]},
+        "bif_members": {FIXTURE_BIF: fixture_bif_members},
         "bif_table_shapes": {FIXTURE_TABLE: {
             "columns": ["label", "strref"],
             "row_labels": ["0", "1"],
@@ -147,12 +152,12 @@ def overlay_fixture(layout: dict, game: str) -> None:
         if existing.keys() & records.keys():
             raise ValueError(f"filename layout contains a conflicting {key} fixture")
         existing.update(records)
-    if "dialog_tlk" in layout:
-        raise ValueError("filename layout already specifies a talk table")
-    layout["dialog_tlk"] = {
+    talk_table = {
         "entry_count": {"k1": 49265, "k2": 136487}[game],
         "entries": [{"strref": 42, "text": "An original fixture caption."}],
     }
+    if layout.setdefault("dialog_tlk", talk_table) != talk_table:
+        raise ValueError("projected talk table conflicts with the fixture guide")
 
 
 def append_tlk(baseline: bytes, text: bytes) -> tuple[int, bytes]:
@@ -300,6 +305,34 @@ def game_manifest(game: Path) -> dict[str, str]:
         for path in game.rglob("*")
         if path.is_file()
     }
+
+
+def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dict[str, str]) -> str:
+    present = {path.casefold() for path in manifest}
+    missing_files = {path.casefold() for path in layout["files"]} - present
+    missing_data = sorted(path for path in missing_files if Path(path).suffix not in RETAIL_BINARY_EXTENSIONS)
+    if missing_data:
+        raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
+    projected_archives = {
+        path.casefold(): {name.casefold() for name in members}
+        for field in ("bif_members", "capsule_members")
+        for path, members in layout.get(field, {}).items()
+    }
+    expected = {(path, name) for path, members in projected_archives.items() for name in members}
+    with subprocess.Popen([kq, "ls", "--no-cache", "--install", game], stdout=subprocess.PIPE) as index:
+        observed = set()
+        for line in index.stdout:
+            entry = json.loads(line)
+            path = entry["file"].casefold()
+            if path in projected_archives:
+                observed.add((path, entry["name"].casefold()))
+        if index.wait() != 0:
+            raise ValueError("kq could not list the generated archive inventory")
+    if observed != expected:
+        raise ValueError(f"Projected archive inventory differs. "
+                         f"Missing: {sorted(expected - observed)[:5]}; extra: {sorted(observed - expected)[:5]}")
+    inventory = {"archive_members": sorted(observed), "missing_retail_binaries": sorted(missing_files)}
+    return hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def make_mod(work: Path, original_area: bytes, structured: StructuredPatch | None) -> tuple[Path, Path]:
@@ -473,12 +506,14 @@ def install(args: argparse.Namespace) -> None:
     game = work / "game"
     command = [args.kq, "init-game", "--game", args.game, "--output", game]
     layout_sha256 = None
+    structured_layout = None
     if args.layout is not None:
         layout = work / "fixture-layout.json"
         if args.structured_fixture:
             source = json.loads(args.layout.read_text(encoding="utf-8"))
             overlay_fixture(source, args.game)
             save_json(layout, source)
+            structured_layout = source
         else:
             layout.write_bytes(args.layout.read_bytes())
         layout_sha256 = digest(layout)
@@ -494,6 +529,8 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
+    inventory_sha256 = (verify_projected_inventory(args.kq, game, structured_layout, manifest)
+                        if structured_layout is not None else None)
 
     before = camera_table(args.kq, game)
     target = next((row for row in before if row["_row"] == "1"), None)
@@ -572,7 +609,7 @@ def install(args: argparse.Namespace) -> None:
         comparison[FIXTURE_MODULE] = module_content_hash(game / FIXTURE_MODULE)
     save_json(work / "comparison-manifest.json", comparison)
     receipt = {
-        "schema_version": 5 if structured else 3,
+        "schema_version": 6 if structured else 3,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
@@ -597,6 +634,8 @@ def install(args: argparse.Namespace) -> None:
     }
     if structured:
         receipt["compiled_script_sha256"] = fixture_files["override/" + COMPILED_SCRIPT]
+    if inventory_sha256 is not None:
+        receipt["projected_inventory_sha256"] = inventory_sha256
     if desktop_receipt is not None:
         receipt["desktop_completion_receipt_sha256"] = desktop_receipt
     if layout_sha256 is not None:
@@ -612,13 +651,15 @@ def main() -> None:
     parser.add_argument("--game", required=True, choices=("k1", "k2"))
     parser.add_argument("--mode", choices=("cli", "gui"), default="cli")
     parser.add_argument("--work-dir", required=True, type=Path)
-    parser.add_argument("--layout", type=Path, help="names-only kq fixture layout JSON")
+    parser.add_argument("--layout", type=Path, help="projected kq fixture inventory JSON")
     parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
     )
     parser.add_argument("--patcher", type=Path, help="pinned HoloPatcher resources")
     args = parser.parse_args()
+    if args.structured_fixture and args.layout is None:
+        parser.error("--structured-fixture requires --layout")
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
         parser.error("--patcher must be supplied exactly for the holo-patcher backend")
     args.kq = args.kq.resolve(strict=True)

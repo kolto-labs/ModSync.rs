@@ -60,7 +60,7 @@ class WorkflowGraph(unittest.TestCase):
         self.assertIn("REQUIRE_COMPARISON", collector["env"])
         self.assertIn("REQUIRE_PRODUCTION", collector["env"])
         self.assertIn("REQUIRE_ACQUIRE", collector["env"])
-        self.assertEqual(set(main["jobs"]), {*gate["needs"], "result"})
+        self.assertEqual(set(main["jobs"]), {*gate["needs"], "result", "template"})
         self.assertNotIn("REQUIRE_LINT", collector["env"])
         producer = main["jobs"]["production"]
         self.assertEqual(producer["uses"], "./.github/workflows/production-build.yml")
@@ -228,6 +228,7 @@ class WorkflowGraph(unittest.TestCase):
         fullrun = yaml.load((workflow / "fullrun.yml").read_text(), Loader=yaml.BaseLoader)
         template = yaml.load((workflow / "template-install.yml").read_text(), Loader=yaml.BaseLoader)
         jobs = fullrun["jobs"]
+        self.assertEqual(set(jobs), {"template", "plan", "production", "acquire", "install", "comparison", "result"})
         self.assertEqual(jobs["template"]["if"], "inputs.operation == 'template'")
         self.assertEqual(jobs["template"]["uses"], "./.github/workflows/template-install.yml")
         self.assertEqual(jobs["template"]["with"], {"game": "${{ inputs.game }}"})
@@ -235,6 +236,13 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(template["on"]["workflow_call"]["inputs"]["game"]["default"], "both")
         self.assertEqual(jobs["plan"]["if"], "inputs.operation != 'template'")
         self.assertEqual(jobs["result"]["if"], "${{ always() && inputs.operation != 'template' }}")
+        install = template["jobs"]["template_install"]
+        command = next(step["run"] for step in install["steps"]
+                       if step.get("name") == "Install the pinned Odyssey template generator")
+        self.assertIn('CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV"', command)
+        self.assertIn('cargo install --git https://github.com/kolto-labs/kotor-mcp', command)
+        self.assertIn('--rev "$KQ_REV" --locked', command)
+        self.assertNotRegex(yaml.dump(template), r"(?i)steamcmd|steam_game\.py|FULLRUN_SELF_HOSTED_LABELS")
 
     def test_workflows_have_no_caching_or_p2p_references(self):
         banned = re.compile(

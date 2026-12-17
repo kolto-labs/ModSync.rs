@@ -37,7 +37,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: 03547f1f101b0d8295027b02527a879b5dcde90f
+      KQ_REV: 3de244cf4e18cac218f78ab683218ea74ad71233
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -152,15 +152,17 @@ jobs:
           for path in sorted(root.glob("*/*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 5
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 6
                       or not receipt.get("layout_sha256") or not receipt.get("compiled_script_sha256")
+                      or not receipt.get("projected_inventory_sha256") or not receipt.get("kq_sha256")
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
           if receipts.keys() != expected:
               raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
           for game in games:
-              for field in ("guide_sha256", "archive_sha256", "layout_sha256", "baseline_manifest_sha256",
+              for field in ("guide_sha256", "archive_sha256", "layout_sha256", "kq_sha256",
+                            "projected_inventory_sha256", "baseline_manifest_sha256",
                             "installed_comparison_sha256", "compiled_script_sha256"):
                   values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
                   if len(values) != 1:

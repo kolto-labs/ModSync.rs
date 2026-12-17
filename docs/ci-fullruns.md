@@ -15,10 +15,14 @@ tree hashes for all four lanes per game. Manual runs can select one game.
 Fork PRs run the build and tooling workflows.
 
 The template workflow installs kq at a pinned commit and feeds it a
-[names-only file inventory](../tools/modsync-ci/fixture-layouts) for each
-edition. These inventories list paths from clean PC baselines. Save slots,
-local character exports, and all source file contents are excluded. The
-receipt records the SHA-256 of the inventory used to generate each root.
+[game inventory](../tools/modsync-ci/fixture-layouts) for each edition.
+It includes loose paths, archive member names, and structural information
+such as table columns, layout room order, and dialogue link indices.
+kq writes original payloads at those paths. The workflow checks each
+projected data file and reads the generated archive member lists back
+through kq. Retail executables and native libraries may be absent.
+Each receipt binds the input inventory, observed archive inventory,
+kq binary, and baseline tree by SHA-256.
 
 The template guide exercises archive extraction, copy and move instructions,
 an area edit inside the original `study` module, and a camera 2DA edit.
@@ -60,9 +64,10 @@ The planner records exact engine and guide commits. The engine reads the
 reviewed guide snapshot from `bodencrouch/mod-builds`. The SHA comes from
 `.github/fullrun.json` unless `counterpart_sha` supplies another reviewed
 40-character commit in that repository. Acquisition verifies archives once
-per game. The production builder supplies the exact-head binaries. Each selected game and
-application route runs OdyPatcher, HoloPatcher, and the mod-packaged installer
-path, then the comparison and final gate require all requested results.
+per game. The production builder supplies the exact-head binaries. Each
+selected game and application route runs OdyPatcher, HoloPatcher, and the
+mod-packaged installer path. The comparison and final gate require all
+requested results.
 A template pass covers the original template guide. Retail coverage requires
 the retail matrix, and parity against a manual control requires its baseline,
 guide, selection, and output evidence.
