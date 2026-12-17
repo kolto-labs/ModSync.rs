@@ -86,6 +86,14 @@ file. This covers locating and replacing scripts. Source compilation
 against stock declarations and retail script behavior require authored
 inputs.
 
+The [room layout preview](https://github.com/kolto-labs/kotor-mcp/pull/111)
+preserves ordered room names across 105 K1 and 86 K2 LYT resources, with
+original placements and indexed model and walkmesh substitutes. Both
+patchers installed a replacement LYT/VIS pair in each edition and the
+installed room references resolved. The fixtures use isolated rooms.
+Retail door hooks, room transitions, and campaign behavior require
+separate authoring.
+
 The [KEY/BIF preview](https://github.com/kolto-labs/kotor-mcp/pull/100)
 also indexes original 2DA data in the generated BIF. A changes file that
 relied on the BIF alone returned `Could not locate resource to patch:
