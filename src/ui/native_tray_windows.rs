@@ -289,7 +289,8 @@ unsafe extern "system" fn procedure(
     unsafe {
         if message == WM_NCCREATE {
             let create = &*(lparam as *const CREATESTRUCTW);
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize);
+            // The Win32 binding aliases this to SetWindowLongW on 32-bit Windows.
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as _);
         }
         let pointer = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Native;
         if !pointer.is_null() {
