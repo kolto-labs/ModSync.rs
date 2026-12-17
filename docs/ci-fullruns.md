@@ -56,10 +56,11 @@ Run **Build and lint ModSync** for Rust build checks and **Test CI tooling**
 for the Python workflow tooling. The retail installation gate reports on
 planning, binary production, archive acquisition, installation, and comparison.
 
-The planner records exact engine and guide commits. The guide pin comes from
+The planner records exact engine and guide commits. The engine reads the
+reviewed guide snapshot from `bodencrouch/mod-builds`. The SHA comes from
 `.github/fullrun.json` unless `counterpart_sha` supplies another reviewed
-40-character commit. Acquisition verifies archives once per game. The
-production builder supplies the exact-head binaries. Each selected game and
+40-character commit in that repository. Acquisition verifies archives once
+per game. The production builder supplies the exact-head binaries. Each selected game and
 application route runs OdyPatcher, HoloPatcher, and the mod-packaged installer
 path, then the comparison and final gate require all requested results.
 A template pass covers the original template guide. Retail coverage requires
