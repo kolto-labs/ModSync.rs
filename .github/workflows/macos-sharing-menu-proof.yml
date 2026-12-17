@@ -11,7 +11,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     env:
-      APP_HEAD: 1fd05d66c0d5d29208644acb156e2040a938c0fa
+      APP_HEAD: 13bfd7dfa611421ac9b0e720fc9871a842da5360
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
