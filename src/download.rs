@@ -354,6 +354,42 @@ pub fn fetch_to_with_context(
     progress: &mut dyn FnMut(FetchProgress),
     context: &TransferContext<'_>,
 ) -> Result<Fetched> {
+    fetch_to_with_verification(
+        url,
+        destination,
+        Verification::pinned(sha256),
+        cancelled,
+        options,
+        progress,
+        context,
+    )
+}
+
+/// Keeps the expected digest and guide authorization attached to a staged transfer.
+/// Authorization is evaluated against the qualified final name inside publication.
+pub(crate) struct Verification<'a> {
+    pub(crate) sha256: Option<&'a str>,
+    pub(crate) allows_loose: Option<&'a dyn Fn(&Path) -> bool>,
+}
+
+impl<'a> Verification<'a> {
+    pub(crate) fn pinned(sha256: Option<&'a str>) -> Self {
+        Self {
+            sha256,
+            allows_loose: None,
+        }
+    }
+}
+
+pub(crate) fn fetch_to_with_verification(
+    url: &str,
+    destination: Destination<'_>,
+    verification: Verification<'_>,
+    cancelled: &AtomicBool,
+    options: &crate::archive::Options,
+    progress: &mut dyn FnMut(FetchProgress),
+    context: &TransferContext<'_>,
+) -> Result<Fetched> {
     let started = std::time::Instant::now();
     let mut observed_bytes = 0;
     let mut observed_progress = |update| {
@@ -365,7 +401,7 @@ pub fn fetch_to_with_context(
     let result = fetch_inner(
         url,
         destination,
-        sha256,
+        verification,
         cancelled,
         options,
         &mut observed_progress,
@@ -408,7 +444,7 @@ pub fn fetch_to_with_context(
 fn fetch_inner(
     raw_url: &str,
     destination: Destination<'_>,
-    sha256: Option<&str>,
+    verification: Verification<'_>,
     cancelled: &AtomicBool,
     options: &crate::archive::Options,
     progress: &mut dyn FnMut(FetchProgress),
@@ -625,7 +661,7 @@ fn fetch_inner(
             fallback_name,
         },
         destination,
-        sha256,
+        verification,
         cancelled,
         options,
         progress,
@@ -647,7 +683,7 @@ pub(crate) struct Staged {
 pub(crate) fn publish_staged(
     staged: Staged,
     destination: Destination<'_>,
-    sha256: Option<&str>,
+    verification: Verification<'_>,
     cancelled: &AtomicBool,
     options: &crate::archive::Options,
     progress: &mut dyn FnMut(FetchProgress),
@@ -658,7 +694,7 @@ pub(crate) fn publish_staged(
         fallback_name,
     } = staged;
     check_cancelled(cancelled)?;
-    if let Some(expected) = sha256 {
+    if let Some(expected) = verification.sha256 {
         ensure!(
             digest.eq_ignore_ascii_case(expected),
             "SHA-256 mismatch; download discarded"
@@ -686,7 +722,11 @@ pub(crate) fn publish_staged(
         }
     };
     progress(FetchProgress::Verifying);
-    crate::archive::verify_acquired(temp.path(), &path, sha256.is_some(), options, cancelled)?;
+    let allows_loose = verification.sha256.is_some()
+        || verification
+            .allows_loose
+            .is_some_and(|allows| allows(&path));
+    crate::archive::verify_acquired(temp.path(), &path, allows_loose, options, cancelled)?;
     temp.as_file().sync_all()?;
     // Verification and syncing can be lengthy. A stop observed at this boundary
     // discards staging rather than publishing the now-cancelled transfer.

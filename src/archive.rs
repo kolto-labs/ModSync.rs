@@ -576,7 +576,7 @@ fn valid_tar_header(header: &[u8]) -> bool {
 pub(crate) fn verify_acquired(
     path: &Path,
     name: &Path,
-    has_authored_hash: bool,
+    allows_loose: bool,
     options: &Options,
     cancelled: &AtomicBool,
 ) -> Result<()> {
@@ -584,7 +584,7 @@ pub(crate) fn verify_acquired(
         !cancelled.load(Ordering::Relaxed),
         "Archive operation cancelled"
     );
-    if !has_authored_hash || is_archive_filename(name) {
+    if !allows_loose || is_archive_filename(name) {
         return verify(path, name, options, cancelled);
     }
     let header = read_header(crate::paths::open_regular_read(path)?)?;

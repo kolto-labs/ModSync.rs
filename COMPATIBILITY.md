@@ -47,6 +47,13 @@ this does not establish full firewall parity. No dependency fork is included.
 
 Download acquisition defaults to automatic fallback across configured sources before prompting for manual browser downloads, verifying SHA-256 checksums and archive integrity prior to publishing to the mod directory.
 
+A guide may download an unhashed loose file when a selected Copy, Move or Rename
+action explicitly names the file at the top of `<<modDirectory>>`. For example,
+`Copy` can install `<<modDirectory>>/portrait.tga` into the game's Override folder.
+If the file already exists, the origin transfer must produce identical bytes before
+ModSync adopts it. Recognized archives still pass integrity checks before
+publication. Extract verifies its source before writing any archive members.
+
 ## Ordered filesystem prediction and lane comparison — 2026-11-16
 
 `predict` shares rooted guide loading, selection, phase preparation and instruction
@@ -537,6 +544,11 @@ An unreadable or malformed plan stops the run. Covered by
 markup was confirmed on the Twi'lek page, and the first CI refresh is the live proof.
 
 ## DeadlyStream pages with loose files or non-ASCII file names, 2026-11-14 UTC
+
+Current acquisition also keeps an explicitly named loose source on a page with
+both an archive and loose files. Incidental loose downloads on such a page are
+still skipped. The rule applies before acquisition chooses among the page's file
+links and again when it verifies the downloaded file.
 
 A DeadlyStream page that offers an archive beside a loose file now plans only its
 archives. Rust verifies every download as an archive before publishing it, so the extra
