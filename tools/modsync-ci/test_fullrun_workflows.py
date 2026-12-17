@@ -206,13 +206,29 @@ class WorkflowGraph(unittest.TestCase):
         for file, jobs in expected_jobs.items():
             with self.subTest(workflow=file):
                 ci = yaml.load((ROOT / ".github/workflows" / file).read_text(), Loader=yaml.BaseLoader)
-                self.assertEqual(set(ci["on"]), {"pull_request", "workflow_dispatch"})
+                events = {"pull_request", "workflow_dispatch"}
+                if file == "template-install.yml":
+                    events.add("workflow_call")
+                self.assertEqual(set(ci["on"]), events)
                 self.assertEqual(set(ci["jobs"]), jobs)
                 self.assertEqual(ci["concurrency"]["cancel-in-progress"], "true")
         retail = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(retail["on"]), {"workflow_dispatch"})
         self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["mode"]["default"], "both")
-        self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["operation"]["options"], ["full", "install"])
+        self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["operation"]["options"], ["full", "install", "template"])
+
+    def test_fullrun_template_dispatch_reuses_the_asset_free_matrix(self):
+        workflow = ROOT / ".github/workflows"
+        fullrun = yaml.load((workflow / "fullrun.yml").read_text(), Loader=yaml.BaseLoader)
+        template = yaml.load((workflow / "template-install.yml").read_text(), Loader=yaml.BaseLoader)
+        jobs = fullrun["jobs"]
+        self.assertEqual(jobs["template"]["if"], "inputs.operation == 'template'")
+        self.assertEqual(jobs["template"]["uses"], "./.github/workflows/template-install.yml")
+        self.assertEqual(jobs["template"]["with"], {"game": "${{ inputs.game }}"})
+        self.assertNotIn("secrets", jobs["template"])
+        self.assertEqual(template["on"]["workflow_call"]["inputs"]["game"]["default"], "both")
+        self.assertEqual(jobs["plan"]["if"], "inputs.operation != 'template'")
+        self.assertEqual(jobs["result"]["if"], "${{ always() && inputs.operation != 'template' }}")
 
     def test_workflows_have_no_caching_or_p2p_references(self):
         banned = re.compile(
