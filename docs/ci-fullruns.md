@@ -24,7 +24,9 @@ The template guide exercises archive extraction, copy and move instructions,
 an area edit inside the original `study` module, and a camera 2DA edit.
 A generated module supplies room, instance, and dialogue lists with
 original data so the same guide can edit specific indices and replace
-an NCS member. The guide appends text to the talk table and uses that
+an NCS member. It also compiles an original NSS source using the script
+interface from a generated BIF and verifies its NCS action and argument.
+The guide appends text to the talk table and uses that
 string reference in a 2DA read from a generated BIF. The comparison
 requires every other file and module member to stay unchanged.
 

@@ -12,7 +12,10 @@ The guide copies and moves two notices, changes a camera distance, and
 updates the Comments field in `study.mod`. It also appends original TLK
 text and puts its string reference into a 2DA from a generated BIF.
 Another generated module exercises indexed room, instance, and dialogue
-edits and replaces an NCS member. Each lane verifies the intended edits
+edits and replaces an NCS member. The patcher also compiles an original
+NSS source using the generated script interface. Each lane checks the
+compiled instruction sequence and compares the resulting NCS bytes.
+Each lane verifies the intended edits
 and checks every untouched resource and game file. The comparison
 requires matching trees across app and patcher routes after removing MOD
 build dates. Receipts retain the original file hashes and comparison

@@ -19,6 +19,9 @@ FIXTURE_MODULE = "modules/fixture_scope.mod"
 FIXTURE_BIF = "data/fixture_scope.bif"
 FIXTURE_TABLE = "fixture_strings.2da"
 FIXTURE_SCRIPT = "fixture_hook.ncs"
+COMPILE_SOURCE = "fixture_compile.nss"
+COMPILED_SCRIPT = "fixture_compile.ncs"
+COMPILED_TEXT = "Original compiler fixture."
 FIXTURE_ARE = "fixture_area.are"
 FIXTURE_GIT = "fixture_area.git"
 FIXTURE_DLG = "fixture_talk.dlg"
@@ -56,7 +59,7 @@ File0={AREA}
 Comments={AREA_COMMENT}
 
 {{sections}}[CompileList]
-
+{{compile}}
 [SSFList]
 """
 
@@ -65,6 +68,7 @@ STRUCTURED_SECTIONS = {
     "tlk": "StrRef7=0\n",
     "install": r"Install_folder0=modules\fixture_scope.mod" + "\n",
     "tables": f"Table1={FIXTURE_TABLE}\n",
+    "compile": f"File0={COMPILE_SOURCE}\n",
     "gff": f"File1={FIXTURE_ARE}\nFile2={FIXTURE_GIT}\nFile3={FIXTURE_DLG}\n",
     "sections": rf"""[Install_folder0]
 Replace0={FIXTURE_SCRIPT}
@@ -127,7 +131,7 @@ def overlay_fixture(layout: dict, game: str) -> None:
                 "replies": [[], [{"index": 1}]],
             }},
         },
-        "bif_members": {FIXTURE_BIF: [FIXTURE_TABLE]},
+        "bif_members": {FIXTURE_BIF: [FIXTURE_TABLE, "nwscript.nss"]},
         "bif_table_shapes": {FIXTURE_TABLE: {
             "columns": ["label", "strref"],
             "row_labels": ["0", "1"],
@@ -217,11 +221,16 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path) -> Structu
         raise ValueError("expected the original fixture caption in the generated BIF")
     rows = table["content"]
     rows[1]["strref"] = str(first_new_index)
+    header = [kq, "--no-cache", "--install", game, "cat", "nwscript.nss"]
+    if json.loads(subprocess.check_output(header, text=True))["source"] != "chitin":
+        raise ValueError("expected the original script interface in the generated BIF")
     return StructuredPatch(
         members={
             **{name: (module / name).read_bytes() for name in (FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG)},
             FIXTURE_SCRIPT: (study / "study_cross.ncs").read_bytes(),
             "append.tlk": source_tlk,
+            "nwscript.nss": subprocess.check_output([*header, "--raw"]),
+            COMPILE_SOURCE: f'void main() {{ PrintString("{COMPILED_TEXT}"); }}\n'.encode("ascii"),
             FIXTURE_TABLE: subprocess.check_output([*get_table, "--raw"]),
         },
         module_before=before,
@@ -254,7 +263,24 @@ def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) 
     table_path = "override/" + FIXTURE_TABLE
     if table["path"] != table_path or table["content"] != patch.table:
         raise ValueError("fixture table did not receive the appended string reference")
-    return {FIXTURE_MODULE: digest(path), table_path: digest(game / table_path), "dialog.tlk": digest(tlk)}
+    compiled = json.loads(subprocess.check_output(
+        [kq, "--no-cache", "--install", game, "cat", "--disasm", COMPILED_SCRIPT], text=True
+    ))
+    compiled_path = "override/" + COMPILED_SCRIPT
+    instructions = compiled["content"]["instructions"]
+    actions = [(op["routine"], op["argc"]) for op in instructions if op["op"] == "ACTION"]
+    text = [op["args"] for op in instructions if op["op"] == "CONSTS"]
+    if (compiled["path"] != compiled_path
+            or [op["op"] for op in instructions] != ["JSR", "RETN", "CONSTS", "ACTION", "RETN"]
+            or instructions[0]["args"] != [{"jump": instructions[2]["offset"]}]
+            or actions != [(1, 1)] or text != [[COMPILED_TEXT]]):
+        raise ValueError("compiled fixture does not call PrintString with the authored message")
+    return {
+        FIXTURE_MODULE: digest(path),
+        table_path: digest(game / table_path),
+        "dialog.tlk": digest(tlk),
+        compiled_path: digest(game / compiled_path),
+    }
 
 
 def digest(path: Path) -> str:
@@ -495,7 +521,7 @@ def install(args: argparse.Namespace) -> None:
         transcript = install_cli(args, work, game, guide, archive, log)
     if "Patcher install log " not in transcript:
         raise ValueError(f"no completed Patcher instruction in {log}")
-    operation_count = 8 if structured else 2
+    operation_count = 9 if structured else 2
     if args.patcher_engine == "ody-patcher":
         completion = (
             f"Built-in OdyPatcher: {operation_count} configured, {operation_count} completed, "
@@ -546,7 +572,7 @@ def install(args: argparse.Namespace) -> None:
         comparison[FIXTURE_MODULE] = module_content_hash(game / FIXTURE_MODULE)
     save_json(work / "comparison-manifest.json", comparison)
     receipt = {
-        "schema_version": 4 if structured else 3,
+        "schema_version": 5 if structured else 3,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
@@ -569,6 +595,8 @@ def install(args: argparse.Namespace) -> None:
         "before_sha256": before_hash,
         "after_sha256": after_hash,
     }
+    if structured:
+        receipt["compiled_script_sha256"] = fixture_files["override/" + COMPILED_SCRIPT]
     if desktop_receipt is not None:
         receipt["desktop_completion_receipt_sha256"] = desktop_receipt
     if layout_sha256 is not None:
