@@ -163,7 +163,8 @@ class Native:
 
 
 def visible_elements(elements, label):
-    return [item for item in elements if label in item["name"].casefold()
+    return [item for item in elements if isinstance(item.get("name"), str)
+            and label in item["name"].casefold()
             and item["enabled"] and not item["offscreen"]
             and item["width"] > 0 and item["height"] > 0]
 
