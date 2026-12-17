@@ -118,6 +118,15 @@ template reference. The generated records use neutral positions and
 empty door links. Stock placement and blueprint behavior still need
 authored fixtures where a guide depends on them.
 
+The [dialogue preview](https://github.com/kolto-labs/kotor-mcp/pull/116)
+preserves the ordered node and link topology of 1,167 K1 and 1,159 K2
+dialogues across BIF and module archives. ModSync exercised edits to an
+entry delay, a child flag, and a reply condition through both patchers.
+K2 also exercised a second action. The fixture provides original
+placeholder lines and blank script references. It supplies the
+structure for an indexed patch. Retail speech and dialogue logic
+need separately authored fixtures.
+
 The [KEY/BIF preview](https://github.com/kolto-labs/kotor-mcp/pull/100)
 also indexes original 2DA data in the generated BIF. A changes file that
 relied on the BIF alone returned `Could not locate resource to patch:
