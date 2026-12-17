@@ -425,7 +425,7 @@ def install_gui(args, work, game, guide, archive, log):
             report,
             "--complete-guide",
             "--timeout",
-            "180",
+            "420" if args.structured_fixture else "180",
             *backend,
         ],
         log,
