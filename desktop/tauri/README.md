@@ -96,8 +96,8 @@ external programs in the Patcher settings only for a guide or patcher you trust.
 Desktop release artifacts and signed updates require their own release setup.
 
 To compile on GitHub's macOS and Windows runners, dispatch the existing
-**Engine full-run CI** workflow with **Build Tauri on macOS and Windows** enabled.
-The Linux Tauri build runs in the existing Rust build gate.
+**Build and lint ModSync** workflow with **Also build Tauri on macOS and Windows** enabled.
+Pull requests build Tauri on Linux in the same workflow.
 
 ## Licensing
 

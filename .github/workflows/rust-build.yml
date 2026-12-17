@@ -1,0 +1,97 @@
+name: Build and lint ModSync
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      tauri_native:
+        description: Also build Tauri on macOS and Windows
+        type: boolean
+        default: false
+permissions: {contents: read}
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    name: Compile the CLI and check Rust on Linux and Windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: fullrun-lint
+      - name: Install system and MinGW packages
+        run: |
+          sudo sed -i 's|http://[a-z0-9.-]*ec2\.archive\.ubuntu\.com|http://archive.ubuntu.com|g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends pkg-config libssl-dev \
+            libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxrandr-dev \
+            libxcursor-dev libgl1-mesa-dev gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - run: cargo fmt --all -- --check
+      - run: cargo build --locked --no-default-features --lib --bin modsync
+      - name: Preinstall validator rejects impossible instructions
+        run: python3 tools/modsync-ci/validator_gate.py --binary target/debug/modsync
+      - name: Shared-source cross-guide resolution gate
+        run: python3 tools/modsync-ci/shared_source_gate.py --binary target/debug/modsync
+      - run: cargo clippy --locked --no-default-features --lib --bin modsync -- -D warnings
+      - run: cargo clippy --locked --lib --bin modsync -- -D warnings
+      - name: Windows cross-check headers
+        run: |
+          dir="$RUNNER_TEMP/wininc"
+          mkdir -p "$dir"
+          for header in PowrProf Wbemidl; do
+            echo "#include <$(echo "$header" | tr '[:upper:]' '[:lower:]').h>" > "$dir/$header.h"
+          done
+          echo "CXXFLAGS_x86_64_pc_windows_gnu=-I$dir" >> "$GITHUB_ENV"
+      - run: cargo clippy --locked --no-default-features --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo clippy --locked --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
+
+
+  tauri:
+    name: Build Tauri on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.tauri_native && '["ubuntu-24.04","macos-latest","windows-latest"]' || '["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: desktop/tauri/src-tauri
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/tauri/package-lock.json
+      - name: Install Linux webview dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libssl-dev
+      - name: Build desktop with its embedded interface
+        working-directory: desktop/tauri
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol

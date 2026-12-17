@@ -124,6 +124,8 @@ Details: [Safety and recovery](https://bodencrouch.github.io/ModSync.rs/safety.h
 
 ## Development
 
+See [which CI workflow to run](docs/ci-workflows.md) for each workflow’s trigger and scope.
+
 Production checks:
 
 ```sh
