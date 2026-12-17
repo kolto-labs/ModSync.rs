@@ -91,6 +91,13 @@ this does not establish full firewall parity. No dependency fork is included.
 
 Download acquisition defaults to automatic fallback across configured sources before prompting for manual browser downloads, verifying SHA-256 checksums and archive integrity prior to publishing to the mod directory.
 
+A guide may download an unhashed loose file when a selected Copy, Move or Rename
+action explicitly names the file at the top of `<<modDirectory>>`. For example,
+`Copy` can install `<<modDirectory>>/portrait.tga` into the game's Override folder.
+If the file already exists, the origin transfer must produce identical bytes before
+ModSync adopts it. Recognized archives still pass integrity checks before
+publication. Extract verifies its source before writing any archive members.
+
 ## Ordered filesystem prediction and lane comparison — 2026-11-16
 
 `predict` shares rooted guide loading, selection, phase preparation and instruction
@@ -582,6 +589,11 @@ markup was confirmed on the Twi'lek page, and the first CI refresh is the live p
 
 ## DeadlyStream pages with loose files or non-ASCII file names, 2026-11-14 UTC
 
+Current acquisition also keeps an explicitly named loose source on a page with
+both an archive and loose files. Incidental loose downloads on such a page are
+still skipped. The rule applies before acquisition chooses among the page's file
+links and again when it verifies the downloaded file.
+
 A DeadlyStream page that offers an archive beside a loose file now plans only its
 archives. Rust verifies every download as an archive before publishing it, so the extra
 file (HD Darth Malak's `N_DarthMalak01.tga`, Rebalanced Grenades' `Readme.rtf`) always
@@ -753,7 +765,7 @@ Reference: the local ModSync C# source at `d31ccbd3bfcddb4705917eafa6483715c166d
 | Ordering | C# install order (breadth-first over Dependencies and InstallBefore/After from the resolver's order; Markdown by Dependencies only; `--direct-markdown` in source order), restrictions, instruction conditions; validate and install refuse a bad InstallBefore/After reference anywhere in a non-Markdown guide | Missing references and cycles fail; phased installs keep widescreen-only components after the base build |
 | Options | Choose resolves selected option GUIDs in declared option order; an entry names an option only as its hyphenated GUID (any case), as in C# | No automatic choice inference; an entry that names no option is refused, where C# ignores it |
 | File operations | Copy, Move, Rename, Delete, Extract, DelDuplicate, CleanList | Copy/Move flatten matched files into the target, as the C# instruction engine does; a Copy/Move whose target is the source itself is skipped with a warning when `Overwrite = false` and refused otherwise; Delete with `Overwrite = true` fails on a missing file, as C# does; a Rename Destination is one file name in the source's folder, as in C# (a placeholder path, a folder part or a name that is not a valid Windows file name is refused); a Delete with no Source is a no-op unless `Overwrite = true`; Extract always extracts into a folder named after the archive, next to it, whatever its Destination, as the C# CLI and GUI do (their validation clears an Extract Destination), and replaces existing files whatever `Overwrite` says, as C# does (configured FOMOD extraction with `Overwrite = false` is refused instead; C# keeps an existing directory or read-only file at an entry path and succeeds, where Rust fails on the directory and replaces the read-only file) |
-| Archives | Streaming ZIP, 7z, RAR, TAR, GZip and 7z SFX; integrity checks; isolated extraction root; `[`/`]` in member names are ordinary characters, as in C# | No encrypted/multipart archives; SFX support is limited to embedded 7z payloads; empty directories are not materialized; a member named with `*` or `?` fails the archive (fail-closed) |
+| Archives | Streaming ZIP, 7z, RAR, TAR, GZip and 7z SFX; integrity checks; isolated extraction root; standard TAR headers are recognized even without a TAR suffix; single-file GZip retains leading zero bytes; `[`/`]` in member names are ordinary characters, as in C# | Encrypted/multipart archives are unsupported; SFX support is limited to embedded 7z payloads; declared TAR inputs need a valid first entry header; empty directories are not materialized; a member named with `*` or `?` fails the archive (fail-closed) |
 | CleanList | C# comma-separated rows, mandatory prefix, substring and token matching; a listed name no file can have is skipped, `[`/`]` literal | `..`, absolute, drive-qualified, trailing-dot and device names refused (fail-closed); final file sets still need full-build differential acceptance |
 | Texture cleanup | Removes requested extension when another compatible extension shares its basename | This is not content-hash deduplication |
 | Paths | Mod/game placeholders, legacy aliases, case-insensitive matching, wildcard sources | Rejects symlinks, device names (including `COM¹`-`COM³`, `LPT¹`-`LPT³`, `CONIN$`, `CONOUT$`, `COM0`, `LPT0`), traversal, case collisions, overlapping roots, special files, and paths into a Peer download staging folder (`<<modDirectory>>/.peer-<nonce>.part/`) |

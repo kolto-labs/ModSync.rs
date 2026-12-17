@@ -483,6 +483,24 @@ pub fn transfer(
     options: &crate::archive::Options,
     progress: &mut dyn FnMut(FetchProgress),
 ) -> Result<download::Fetched> {
+    transfer_with_verification(
+        resolved,
+        destination,
+        download::Verification::pinned(sha256),
+        cancelled,
+        options,
+        progress,
+    )
+}
+
+pub(crate) fn transfer_with_verification(
+    resolved: &Resolved,
+    destination: Destination<'_>,
+    verification: download::Verification<'_>,
+    cancelled: &AtomicBool,
+    options: &crate::archive::Options,
+    progress: &mut dyn FnMut(FetchProgress),
+) -> Result<download::Fetched> {
     let started = std::time::Instant::now();
     let mut observed_bytes = 0;
     let mut observed_progress = |update| {
@@ -494,7 +512,7 @@ pub fn transfer(
     let result = transfer_inner(
         resolved,
         destination,
-        sha256,
+        verification,
         cancelled,
         options,
         &mut observed_progress,
@@ -523,7 +541,7 @@ pub fn transfer(
 fn transfer_inner(
     resolved: &Resolved,
     destination: Destination<'_>,
-    sha256: Option<&str>,
+    verification: download::Verification<'_>,
     cancelled: &AtomicBool,
     options: &crate::archive::Options,
     progress: &mut dyn FnMut(FetchProgress),
@@ -649,7 +667,7 @@ fn transfer_inner(
             fallback_name: resolved.name.clone(),
         },
         destination,
-        sha256,
+        verification,
         cancelled,
         options,
         progress,
