@@ -71,6 +71,14 @@ data. Both patchers passed a row index from `heads.2da` to
 `appearance.2da` in K1 and from `appearance.2da` to `portraits.2da`
 in K2. Each guide dependency still needs its own authored inputs.
 
+The [talk-table preview](https://github.com/kolto-labs/kotor-mcp/pull/113)
+pads the original TLK to an inventoried entry count and can seed original
+text at named indices. In both games, both patchers appended a string and
+wrote its index into a 2DA field while preserving every existing entry.
+This covers append positioning and token transfer. A guide that reads
+a specific stock string or sound still needs authored content at the
+corresponding index.
+
 The [capsule preview](https://github.com/kolto-labs/kotor-mcp/pull/95)
 writes original game data inside named RIMs. Both patchers used generated
 RIM members to create a destination MOD and apply an edit in each game.
