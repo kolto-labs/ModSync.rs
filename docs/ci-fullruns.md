@@ -58,7 +58,7 @@ and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
 including the repeated `module.ifo` names. Use the physical inventory
 when generating or comparing individual archives.
 
-The expanded generator through the [script interface preview](https://github.com/kolto-labs/kotor-mcp/pull/119)
+The expanded generator through the [name-table preview](https://github.com/kolto-labs/kotor-mcp/pull/123)
 produced the following matches in fresh roots. The file counts use the
 input projection for this run. Archive counts match the container path
 and member name in an unfiltered `kq ls` inventory.
@@ -67,10 +67,9 @@ and member name in an unfiltered `kq ls` inventory.
 | --- | ---: | ---: |
 | Files at their expected paths | 15,296 / 15,317 | 18,476 / 18,497 |
 | Physical RIM/ERF members | 20,575 / 20,575 | 12,035 / 12,035 |
-| Physical KEY/BIF members | 25,801 / 25,836 | 18,436 / 18,439 |
+| Physical KEY/BIF members | 25,804 / 25,836 | 18,439 / 18,439 |
 
-The K1 KEY/BIF gaps are 19 room layouts, 13 visibility tables, and three
-letter tables. The K2 gaps are three letter tables. Each root lacks
+The K1 KEY/BIF gaps are 19 room layouts and 13 visibility tables. Each root lacks
 21 projected files, including the retail executables. The inventory
 establishes which paths and member names a guide can address. Each
 step still depends on the fields, values, references, or executable
