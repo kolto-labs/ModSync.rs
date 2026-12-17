@@ -58,7 +58,7 @@ and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
 including the repeated `module.ifo` names. Use the physical inventory
 when generating or comparing individual archives.
 
-The expanded generator through the [name-table preview](https://github.com/kolto-labs/kotor-mcp/pull/123)
+The expanded generator through the [layout and visibility preview](https://github.com/kolto-labs/kotor-mcp/pull/124)
 produced the following matches in fresh roots. The file counts use the
 input projection for this run. Archive counts match the container path
 and member name in an unfiltered `kq ls` inventory.
@@ -67,13 +67,14 @@ and member name in an unfiltered `kq ls` inventory.
 | --- | ---: | ---: |
 | Files at their expected paths | 15,296 / 15,317 | 18,476 / 18,497 |
 | Physical RIM/ERF members | 20,575 / 20,575 | 12,035 / 12,035 |
-| Physical KEY/BIF members | 25,804 / 25,836 | 18,439 / 18,439 |
+| Physical KEY/BIF members | 25,836 / 25,836 | 18,439 / 18,439 |
 
-The K1 KEY/BIF gaps are 19 room layouts and 13 visibility tables. Eleven
-of those layouts reuse a room name, and one lists zero rooms. One visibility
-table has no companion layout. Eleven others list different observer names
-from the rooms in their companion layouts. Preserve the two inventories
-independently when extending the generator.
+The K1 inventory includes 124 layouts and 112 visibility tables. K2 has 86
+layouts and 81 visibility tables. The fixture preserves room slots and VIS
+observer names independently. It records 17 distinct missing geometry
+dependencies in K1 that the projected LYT files reference. Generated VIS
+observers have no edges, and room positions and geometry use original
+fixture values.
 
 Each root lacks 21 projected files, including the retail executables. The inventory
 establishes which paths and member names a guide can address. Each
