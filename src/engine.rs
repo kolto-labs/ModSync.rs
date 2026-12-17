@@ -4831,8 +4831,11 @@ impl Engine {
                 let cancelled = self.settings.cancelled.clone();
                 let mut budget = cleanlist::Budget::new(&cancelled);
                 let mut extensions = BTreeSet::new();
-                for extension in &i.source {
-                    budget.text(extension)?;
+                for source in &i.source {
+                    budget.text(source)?;
+                    // Serialized guides path-prefix their Sources; this action
+                    // interprets each Source as an extension, not a path.
+                    let extension = source.strip_prefix("<<modDirectory>>/").unwrap_or(source);
                     if !cleanlist::blank(extension) {
                         extensions.insert(crate::unicode_case::ordinal_key(extension));
                     }
