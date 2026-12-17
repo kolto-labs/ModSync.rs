@@ -126,10 +126,10 @@ validating trace completeness. Missing checkpoints, unknown hashes, malformed
 inventories and any path/type/size/content difference fail. Comparisons retain
 one inventory pair in memory. Every path in the traced roots participates.
 
-`.github/workflows/fullrun-parity.yml` runs prediction before mandatory supplied-installer
+The local `tools/run_fullrun.sh` harness runs prediction before mandatory supplied-installer
 and built-in OdyPatcher lanes, with an optional HoloPatcher lane. It checks each
 installed final state against prediction, then each install step against supplied
-installers. The dispatch requires provisioned game/mod baselines and a configured
+installers. The local run requires provisioned game/mod baselines and a configured
 GUI request consumer for the original installers. `python3 tools/fullrun.py --help`
 describes that consumer contract. Each lane gets fresh copies and private settings,
 scratch and recovery state. A single job keeps its raw traces, logs and failed
