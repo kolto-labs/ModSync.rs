@@ -94,6 +94,14 @@ file. This covers locating and replacing scripts. Source compilation
 against stock declarations and retail script behavior require authored
 inputs.
 
+The [script interface preview](https://github.com/kolto-labs/kotor-mcp/pull/119)
+provides original declarations for the three Odyssey actions used by Sky
+Study. The resulting NCS matches a local retail-header control for the same
+source. Both patchers also compiled an original `CompileList` input in
+each game with byte-identical results. This covers scripts that use the
+authoring fixture's actions. The full retail guides can depend on more
+engine actions, includes, and original script behavior.
+
 The [room layout preview](https://github.com/kolto-labs/kotor-mcp/pull/111)
 preserves ordered room names across 105 K1 and 86 K2 LYT resources, with
 original placements and indexed model and walkmesh substitutes. Both
