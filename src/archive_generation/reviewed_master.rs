@@ -279,7 +279,7 @@ pub(crate) fn verification(pending: &Component) -> Result<Value> {
         .remove("IsSelected");
     Ok(
         json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,
-        "ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),"ArchiveSha256":DATA_SHA,
+        "ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),"ArchiveSha256":DATA_SHA,
         "ArchiveFilename":"reviewed-source-master-k1-v1","ReplayDigest":super::reviewed_manual::value_digest(&value)?,"IdentityVersion":2}),
     )
 }

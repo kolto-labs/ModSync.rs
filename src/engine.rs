@@ -27,6 +27,7 @@ pub struct CheckpointRunReport {
 }
 mod companion_selector;
 mod external_patcher;
+mod operator_patcher;
 mod patcher_prediction;
 mod patcher_prepare;
 mod provided_installer;
@@ -73,6 +74,8 @@ pub struct Settings {
     pub allow_processes: bool,
     /// Explicit external executable. OdyPatcher with None uses the linked library.
     pub patcher: Option<PathBuf>,
+    /// CLI install supplied an executable explicitly for this invocation.
+    pub operator_patcher: bool,
     /// Defaults to OdyPatcher. Saved preferences and CLI options may override it.
     pub patcher_engine: PatcherEngine,
     pub provided_installer: Option<ProvidedInstallerRunner>,
@@ -88,6 +91,7 @@ impl Settings {
             roots: Roots::new(mods, &game)?,
             allow_processes: false,
             patcher: None,
+            operator_patcher: false,
             patcher_engine: PatcherEngine::default(),
             provided_installer: None,
             execute_runner: None,
@@ -836,6 +840,11 @@ impl Engine {
             .and_then(crate::patcher::Invocation::native_path)
         {
             settings.patcher = Some(program.to_owned());
+        }
+        if settings.operator_patcher
+            && let Some(crate::patcher::Invocation::Native { program }) = &patcher_invocation
+        {
+            operator_patcher::check_program(program, &settings.roots)?;
         }
         let mut engine = Self {
             settings,
@@ -2229,6 +2238,11 @@ impl Engine {
             if path.starts_with(&self.settings.roots.game) {
                 continue;
             }
+            if matches!(instruction.action.as_str(), "Copy" | "Move")
+                && self.verified_loose_source(component, &path)?
+            {
+                continue;
+            }
             let prefix = self.source_prefix(&path);
             ensure!(
                 found(prefix.as_deref(), &pattern)? != Some(false),
@@ -2236,6 +2250,52 @@ impl Engine {
             );
         }
         Ok(())
+    }
+
+    /// A resource hash identifies one selected file. Only an exact top-level disk
+    /// source qualifies, so an extracted member with the same basename cannot
+    /// substitute for a missing or modified download.
+    fn verified_loose_source(&self, component: &Component, path: &Path) -> Result<bool> {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            return Ok(false);
+        };
+        if path.parent() != Some(self.settings.roots.mods.as_path())
+            || name.contains(['*', '?', '[', ']'])
+            || archive::is_archive_filename(path)
+            || is_archive(name)
+        {
+            return Ok(false);
+        }
+        let Some((_, Content::Disk(physical))) = self.files.get(&self.path_policy.key(path)) else {
+            return Ok(false);
+        };
+        let mut hashes = component
+            .resource_registry
+            .values()
+            .filter_map(|metadata| {
+                let files = metadata.get("Files")?.as_object()?;
+                let mut enabled = files
+                    .iter()
+                    .filter(|(_, flag)| **flag != serde_json::Value::Bool(false));
+                let (selected, _) = enabled.next()?;
+                if enabled.next().is_some() || !crate::unicode_case::ordinal_eq(selected, name) {
+                    return None;
+                }
+                metadata.get("ContentHashSHA256")?.as_str()
+            })
+            .peekable();
+        if hashes.peek().is_none() {
+            return Ok(false);
+        }
+        let digest = crate::download_orchestrator::sha256_file_with_cancel(
+            physical,
+            &self.settings.cancelled,
+        )?;
+        ensure!(
+            hashes.all(|expected| digest.eq_ignore_ascii_case(expected)),
+            "SHA-256 mismatch for loose source '{name}'"
+        );
+        Ok(true)
     }
 
     /// The members one archive extracts (keys of their paths in the folder named
@@ -4964,10 +5024,10 @@ impl Engine {
     }
 
     /// Linked native patching never starts a child, including NSS compilation.
-    /// A configured executable and Execute/Run still need process authority.
+    /// Guide programs and implicitly selected executables need separate authority.
     fn requires_process_trust(&self, action: &str) -> bool {
         action != "Patcher"
-            || self.patcher_invocation.is_some()
+            || (self.patcher_invocation.is_some() && !self.has_operator_patcher())
             || self.settings.provided_installer.is_some()
             || self.settings.patcher_engine == PatcherEngine::ModPackaged
     }
@@ -5284,7 +5344,8 @@ impl Engine {
                 if let Some(session) = &mut runner_session {
                     session.mark_submitted();
                 }
-                let result = self.run_external_command(command);
+                let bounded_output = i.action == "Patcher" && self.has_operator_holo();
+                let result = self.run_external_command(command, bounded_output);
                 if let Some(session) = &mut runner_session {
                     session.finish(result.as_ref().is_ok_and(|receipt| {
                         receipt.no_child_started || receipt.process_group_quiescent
@@ -5307,8 +5368,27 @@ impl Engine {
             };
             // Read and publish diagnostics before checking process success or dropping
             // named-INI staging. The event owns its text after the directory is gone.
+            let operator_receipt = if self.has_operator_holo() {
+                receipt
+                    .as_ref()
+                    .zip(patcher_data.as_deref())
+                    .map(|(receipt, data)| {
+                        self.record_operator_holo(
+                            receipt,
+                            data,
+                            receipt.process_group_quiescent,
+                            emit,
+                        )
+                    })
+                    .transpose()?
+            } else {
+                None
+            };
             let patcher_result = patcher_data.as_ref().map(|data| {
-                let result = patcher_install_log(data);
+                let result = match &operator_receipt {
+                    Some(receipt) => receipt.install_log(),
+                    None => patcher_install_log(data),
+                };
                 match &result {
                     Ok((log, content)) => emit(Event {
                         component: i.action.clone(),
@@ -5325,7 +5405,7 @@ impl Engine {
             });
             if let Some(receipt) = receipt {
                 for output in [receipt.stdout, receipt.stderr] {
-                    if !output.is_empty() {
+                    if operator_receipt.is_none() && !output.is_empty() {
                         emit(Event {
                             component: i.action.clone(),
                             step: 0,
@@ -5371,6 +5451,14 @@ impl Engine {
         destination: &Path,
         data: &Path,
     ) -> Result<Command> {
+        if self.has_operator_patcher() {
+            operator_patcher::check_program(
+                patcher
+                    .native_path()
+                    .context("Operator patcher must be executable")?,
+                &self.settings.roots,
+            )?;
+        }
         let mut command = patcher.command()?;
         if self.settings.patcher_engine == PatcherEngine::KPatcher && !cfg!(windows) {
             command.arg("--console");
@@ -5764,7 +5852,7 @@ fn clear_patcher_logs(data: &Path) -> Result<()> {
     Ok(())
 }
 
-fn patcher_install_log(data: &Path) -> Result<(PathBuf, String)> {
+fn read_patcher_install_log(data: &Path) -> Result<Option<(PathBuf, String)>> {
     for name in PATCHER_LOG_NAMES {
         let log = data.join(name);
         let metadata = match fs::symlink_metadata(&log) {
@@ -5803,12 +5891,16 @@ fn patcher_install_log(data: &Path) -> Result<(PathBuf, String)> {
         );
         let content = String::from_utf8(bytes)
             .with_context(|| format!("Patcher install log is not UTF-8: {}", log.display()))?;
-        return Ok((log, content));
+        return Ok(Some((log, content)));
     }
-    bail!(
+    Ok(None)
+}
+
+fn patcher_install_log(data: &Path) -> Result<(PathBuf, String)> {
+    read_patcher_install_log(data)?.with_context(|| format!(
         "Patcher install log not found at invocation root {} (expected installlog.rtf or installlog.txt)",
         data.display()
-    )
+    ))
 }
 
 fn patcher_log_error_lines(content: &str) -> Vec<String> {

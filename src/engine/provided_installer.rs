@@ -524,7 +524,7 @@ impl Engine {
             message: format!("Supplied installer request: {}", request_path.display()),
         });
         session.mark_submitted();
-        let result = self.run_external_command(command);
+        let result = self.run_external_command(command, false);
         let quiescence = session.finish(
             result
                 .as_ref()
