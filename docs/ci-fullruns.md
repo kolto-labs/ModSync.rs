@@ -86,6 +86,16 @@ The inventory establishes which paths and member names a guide can address. Each
 step still depends on the fields, values, references, or executable
 bytes it reads, as well as the state produced by preceding steps.
 
+The retained manual full-profile controls for guide commit `67dc5fd8`
+record 195 completed active K1 guide components and 148 completed active
+K2 components. Comparing their baseline and final manifests found 23
+modified stock files for K1 and nine for K2. The generated roots contain
+22 and eight of those paths. The absent path in each game is its retail
+executable. The manual manifests also record 6,393 K1 and 6,925 K2 new
+paths. The path comparison describes what the fixtures can address.
+Comparing resulting file contents against these controls requires
+completed automated installs on the same retail baselines.
+
 For 2DA patches, the [shaped table fixture](https://github.com/kolto-labs/kotor-mcp/pull/106)
 now supplies ordered column names and row labels with blank cells.
 A survey of patch configurations in the cached ZIP archives found
