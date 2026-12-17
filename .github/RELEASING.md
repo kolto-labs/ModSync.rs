@@ -2,35 +2,28 @@
 
 ## Checks on every commit
 
-`.github/workflows/ci.yml` runs the production gates (format, build and strict
-Clippy, with and without the desktop app, plus a Windows cross-check) on every
-push to `main` and to any other branch. Pull requests from a branch in this
-repository reuse that push run instead of starting a second one. Pull requests
-from forks run on their own.
+`.github/workflows/fullrun.yml` is the single CI entry point:
 
-The Rust test suite has its own job, `tests`. It stays skipped while the parity
-freeze in `AGENTS.md` is in effect. When the freeze ends, set the repository
-variable `RUN_RUST_TESTS` to `true` (Settings > Secrets and variables > Actions >
-Variables). Every commit will then run `cargo test` too, and no workflow edit is
-needed.
+- Branch pushes run quick syntax/configuration checks and `actionlint` validation (`plan`).
+- Same-repository pull requests, including release candidates, and default manual dispatches run tooling and Rust gates, then require the original K1/K2 template matrix and its receipt comparison. Both games run through the CLI and desktop wizard with OdyPatcher and HoloPatcher.
+- Manual `full` and `install` dispatches validate the pinned retail guides using the requested game, interface and installation profile. Select `exhaustive` for the full retail release qualification.
+- Fork pull requests run credential-free planning, tooling and Rust checks.
+
+The Rust test suite remains frozen while the parity freeze in `AGENTS.md` is in effect; `fullrun.yml` runs no `cargo test` or `--all-targets` commands.
 
 ## Making a release
 
 Either:
 
-- open Actions > Release > Run workflow and enter a version such as `0.2.0`, or
+- open Actions > Release > Run workflow and enter a version such as `0.2.0` (uncheck "Publish a GitHub release" to build and retain unverified package artifacts only), or
 - push a tag such as `v0.2.0`.
 
 The workflow then:
 
-1. checks that the version is three numbers and that no release with that name
-   exists yet,
-2. builds every target in `packaging/targets.json` through
-   `package-manual.yml`,
-3. creates the tag and a GitHub release with the packages, their receipts and a
-   `SHA256SUMS.txt`. Releases are marked as pre-releases by default, since the
-   packages are still unsigned and their `nativeAcceptance` is unverified.
-4. uploads to Nexus Mods if that is set up (see below).
+1. checks that the version is three numbers (and, when publishing, that no release or mismatched tag with that name exists yet),
+2. builds and smoke-tests every target in `packaging/targets.json` in its `package` matrix job,
+3. when `publish` is true, creates the tag and a GitHub release with the packages, their receipts, and a `SHA256SUMS.txt` (releases are marked as pre-releases by default, since the packages remain unsigned and `nativeAcceptance` is unverified), and
+4. when `publish` is true, uploads to Nexus Mods if configured (see below).
 
 ## Nexus Mods (optional)
 

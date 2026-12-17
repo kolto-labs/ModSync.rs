@@ -1,10 +1,22 @@
 // Shared behaviour for every page of the site. Plain JavaScript, no build step.
 
 // The GitHub repository this site points at (download, source, issues, clone commands).
-// To move the site to another repository, change this one value. The pages also carry the
-// same slug as a no-JavaScript fallback in their href attributes; this script rewrites
-// every link marked with data-repo and every element marked with data-repo-url at load.
-const REPO = 'kolto-labs/ModSync.rs';
+// When hosted on GitHub Pages (<owner>.github.io/<repo>/...), the repository slug is
+// derived from the live host and base path automatically; DEFAULT_REPO is used as the
+// fallback for local previews or custom domains.
+const DEFAULT_REPO = 'bodencrouch/ModSync.rs';
+function detectRepo() {
+  const host = (location.hostname || '').toLowerCase();
+  if (host.endsWith('.github.io')) {
+    const owner = host.slice(0, -'.github.io'.length);
+    const seg = (location.pathname || '').split('/').filter(Boolean)[0];
+    if (owner && seg && !/\.html?$/i.test(seg)) {
+      return owner + '/' + seg;
+    }
+  }
+  return DEFAULT_REPO;
+}
+const REPO = detectRepo();
 const REPO_URL = 'https://github.com/' + REPO;
 
 for (const link of document.querySelectorAll('a[data-repo]')) {
@@ -13,34 +25,15 @@ for (const link of document.querySelectorAll('a[data-repo]')) {
 for (const node of document.querySelectorAll('[data-repo-url]')) {
   node.textContent = REPO_URL + (node.dataset.repoUrl || '');
 }
-
-// Appearance: the lab palette is the default; remember an explicit reading-mode choice.
-const root = document.documentElement;
-const toggles = document.querySelectorAll('[data-theme-toggle]');
-const styleToggles = document.querySelectorAll('[data-site-style-toggle]');
-const current = () => root.dataset.theme || 'dark';
-// Site styles, in the order the style button cycles through them.
-const STYLES = ['kolto', 'classic', 'modsync'];
-const STYLE_NAMES = { kolto: 'Kolto Labs', classic: 'Classic', modsync: 'ModSync' };
-// [dark, light] browser chrome colour per style; keep in step with theme-init.js.
-const THEME_COLORS = { kolto: ['#03131c', '#edf5f8'], classic: ['#14110d', '#f5f0e6'], modsync: ['#000116', '#f5f5f5'] };
-const currentStyle = () => (STYLES.includes(root.dataset.siteStyle) ? root.dataset.siteStyle : 'kolto');
-const nextStyle = () => STYLES[(STYLES.indexOf(currentStyle()) + 1) % STYLES.length];
-function syncThemeStyle() {
-  const style = currentStyle();
-  for (const button of styleToggles) {
-    const label = 'Theme: ' + STYLE_NAMES[style] + '. Switch to ' + STYLE_NAMES[nextStyle()] + ' theme';
-    button.setAttribute('aria-pressed', String(style !== 'kolto'));
-    button.setAttribute('aria-label', label);
-    button.title = label;
-  }
-  const logo = style === 'classic' ? 'assets/modsync-classic.svg' : 'assets/modsync.svg';
-  for (const image of document.querySelectorAll('[data-project-logo]')) image.src = logo;
-  document.querySelector('link[rel="icon"]').href = logo;
-  document.querySelector('meta[name="theme-color"]').content = THEME_COLORS[style][current() === 'light' ? 1 : 0];
-  // Pages with their own widgets (the Marketplace) follow the site's appearance.
-  document.dispatchEvent(new CustomEvent('modsync:appearance', { detail: { style, theme: current() } }));
+for (const node of document.querySelectorAll('[data-repo-slug]')) {
+  node.textContent = REPO;
 }
+
+// Appearance: dark by default; remember an explicit reading-mode choice.
+const root = document.documentElement;
+const styleToggles = document.querySelectorAll('[data-site-style-toggle]');
+const toggles = document.querySelectorAll('[data-theme-toggle]');
+const current = () => root.dataset.theme || 'dark';
 function syncToggles() {
   const dark = current() === 'dark';
   for (const button of toggles) {
@@ -48,6 +41,16 @@ function syncToggles() {
     button.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
     button.title = dark ? 'Light mode' : 'Dark mode';
   }
+  const modsync = root.dataset.siteStyle === 'modsync';
+  for (const button of styleToggles) {
+    const label = modsync ? 'Switch to Classic colors' : 'Switch to ModSync colors';
+    button.setAttribute('aria-pressed', String(modsync));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+  const colors = modsync ? ['#f5f5f5', '#000116'] : ['#f5f0e6', '#14110d'];
+  document.querySelector('meta[name="theme-color"]').content = colors[Number(dark)];
+  document.dispatchEvent(new Event('modsync:appearance'));
 }
 for (const button of toggles) {
   button.addEventListener('click', () => {
@@ -57,22 +60,19 @@ for (const button of toggles) {
       localStorage.setItem('modsync-site-theme', next);
     } catch (e) {}
     syncToggles();
-    syncThemeStyle();
   });
 }
-// Switching visual identity preserves the light/dark choice.
 for (const button of styleToggles) {
   button.addEventListener('click', () => {
-    const next = nextStyle();
-    root.dataset.siteStyle = next;
+    const style = root.dataset.siteStyle === 'modsync' ? 'classic' : 'modsync';
+    root.dataset.siteStyle = style;
     try {
-      localStorage.setItem('modsync-site-style', next);
+      localStorage.setItem('modsync-site-style', style);
     } catch (e) {}
-    syncThemeStyle();
+    syncToggles();
   });
 }
 syncToggles();
-syncThemeStyle();
 requestAnimationFrame(() => root.classList.add('theme-anim'));
 
 // Docs: on a phone the sidebar is a header, and the menu button opens the page list.

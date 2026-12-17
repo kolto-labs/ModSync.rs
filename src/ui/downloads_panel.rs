@@ -10,7 +10,7 @@ use modsync::{
     acquisition::{AcquisitionEvent, ManualReason, Phase, SkipReason, SourceKind},
     download_hosts::Provider,
     download_orchestrator::{
-        AcquisitionPlan, FomodFollowups, PeerMode, RecordSummary, RunReport, TargetStatus,
+        AcquisitionPlan, FomodFollowups, RecordSummary, RunReport, TargetStatus,
     },
 };
 use std::{
@@ -117,6 +117,9 @@ struct SourceRow {
     bytes: Option<u64>,
     total: Option<u64>,
     peers: Option<u32>,
+    last_bytes: Option<u64>,
+    last_at: Option<std::time::Instant>,
+    bps: Option<f64>,
 }
 
 /// One archive target of the bound plan: run + target index is its key.
@@ -157,6 +160,7 @@ pub(super) struct Panel {
     headline: Option<String>,
     fomod: Vec<String>,
     redactor: Redactor,
+    already_present: usize,
     /// Accepted resource records not yet written to a guide file.
     pub unsaved_records: bool,
 }
@@ -179,6 +183,7 @@ impl Panel {
         self.summary.clear();
         self.fomod.clear();
         self.headline = None;
+        self.already_present = 0;
         self.redactor = Redactor::new(secrets);
         self.header.push(format!(
             "{}: workspace {}",
@@ -277,14 +282,9 @@ impl Panel {
                     ));
                 }
                 self.header.push(format!(
-                    "{} archive targets planned, {} skipped before transfer; peer mode {}",
+                    "{} archive targets planned, {} skipped before transfer",
                     plan.targets.len(),
                     plan.skipped.len(),
-                    match plan.peer_mode {
-                        PeerMode::Off => "Off",
-                        PeerMode::Race => "Race",
-                        PeerMode::Fallback => "Fallback",
-                    }
                 ));
                 let name = |guid: &str| names.get(guid).cloned().unwrap_or_else(|| guid.into());
                 self.rows = plan
@@ -301,6 +301,11 @@ impl Panel {
                         outcome: None,
                     })
                     .collect();
+                self.already_present = plan
+                    .skipped
+                    .iter()
+                    .filter(|skip| skip.reason == SkipReason::AlreadyPresent)
+                    .count();
                 self.skipped = plan
                     .skipped
                     .iter()
@@ -340,18 +345,44 @@ impl Panel {
                             bytes: None,
                             total: None,
                             peers: None,
+                            last_bytes: None,
+                            last_at: None,
+                            bps: None,
                         });
                         row.sources.len() - 1
                     }
                 };
                 let source = &mut row.sources[position];
                 source.phase = match event.phase {
-                    Phase::Resolving => RowPhase::Resolving,
+                    Phase::Resolving => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Resolving
+                    }
                     Phase::Transferring {
                         bytes,
                         total,
                         peers,
                     } => {
+                        let now = std::time::Instant::now();
+                        match (source.last_bytes, source.last_at) {
+                            (Some(prev_bytes), Some(prev_at)) if bytes >= prev_bytes => {
+                                let dt = now.saturating_duration_since(prev_at).as_secs_f64();
+                                if dt >= 0.05 {
+                                    let sample = (bytes - prev_bytes) as f64 / dt;
+                                    source.bps = Some(match source.bps {
+                                        Some(old) => old * 0.7 + sample * 0.3,
+                                        None => sample,
+                                    });
+                                    source.last_bytes = Some(bytes);
+                                    source.last_at = Some(now);
+                                }
+                            }
+                            _ => {
+                                source.last_bytes = Some(bytes);
+                                source.last_at = Some(now);
+                            }
+                        }
                         source.bytes = Some(bytes);
                         source.total = total;
                         if peers.is_some() {
@@ -359,24 +390,50 @@ impl Panel {
                         }
                         RowPhase::Transferring
                     }
-                    Phase::Verifying => RowPhase::Verifying,
+                    Phase::Verifying => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Verifying
+                    }
                     Phase::Completed { path, .. } => {
+                        source.bps = None;
+                        source.last_at = None;
                         if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                             row.filename = Some(name.to_owned());
                         }
                         RowPhase::Completed
                     }
-                    Phase::Skipped { reason } => RowPhase::Skipped(reason),
+                    Phase::Skipped { reason } => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Skipped(reason)
+                    }
                     Phase::SourceFailed {
                         error,
                         will_fallback,
-                    } => RowPhase::Failed {
-                        error: bounded(redactor.redact(&error)),
-                        will_fallback,
-                    },
-                    Phase::Superseded => RowPhase::Superseded,
-                    Phase::ManualRequired { url, reason } => RowPhase::Manual { reason, url },
-                    Phase::Cancelled => RowPhase::Cancelled,
+                    } => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Failed {
+                            error: bounded(redactor.redact(&error)),
+                            will_fallback,
+                        }
+                    }
+                    Phase::Superseded => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Superseded
+                    }
+                    Phase::ManualRequired { url, reason } => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Manual { reason, url }
+                    }
+                    Phase::Cancelled => {
+                        source.bps = None;
+                        source.last_at = None;
+                        RowPhase::Cancelled
+                    }
                 };
             }
             Update::Terminal(_) => {}
@@ -554,9 +611,9 @@ impl Panel {
                     .rows
                     .iter()
                     .filter(|row| {
-                        row.sources
-                            .iter()
-                            .any(|s| matches!(s.phase, RowPhase::Transferring))
+                        row.sources.iter().any(|s| {
+                            matches!(s.phase, RowPhase::Transferring | RowPhase::Verifying)
+                        })
                     })
                     .count();
                 format!(
@@ -572,9 +629,179 @@ impl Panel {
         }
     }
 
+    pub(super) fn stats_snapshot(&self) -> super::automation::DownloadsStatsSnapshot {
+        let mut mirror_active = 0usize;
+        let mut mirror_peers = 0usize;
+        let mut mirror_bps = 0.0f64;
+        let mut mirror_done = 0usize;
+        let mut mirror_fallback = 0usize;
+        let mut mirror_bytes = 0u64;
+        let mut host_active = 0usize;
+        let mut host_bps = 0.0f64;
+        let mut host_done = 0usize;
+        let mut host_fallback = 0usize;
+        let mut host_bytes = 0u64;
+        let mut local_ready = self.already_present;
+        for row in &self.rows {
+            if let Some(outcome) = &row.outcome
+                && outcome.status == TargetStatus::Completed
+            {
+                match outcome.source {
+                    Some(SourceKind::Peer) => mirror_done += 1,
+                    Some(SourceKind::Origin(_)) => host_done += 1,
+                    Some(SourceKind::Existing) => local_ready += 1,
+                    _ => {}
+                }
+            }
+            for src in &row.sources {
+                let bytes = src.bytes.unwrap_or(0);
+                let retain_bytes = matches!(
+                    src.phase,
+                    RowPhase::Transferring
+                        | RowPhase::Verifying
+                        | RowPhase::Completed
+                        | RowPhase::Failed { .. }
+                        | RowPhase::Superseded
+                        | RowPhase::Cancelled
+                );
+                match src.kind {
+                    SourceKind::Peer => {
+                        if retain_bytes {
+                            mirror_bytes = mirror_bytes.saturating_add(bytes);
+                        }
+                        match &src.phase {
+                            RowPhase::Transferring | RowPhase::Verifying => {
+                                mirror_active += 1;
+                                mirror_peers =
+                                    mirror_peers.saturating_add(src.peers.unwrap_or(0) as usize);
+                                if matches!(src.phase, RowPhase::Transferring) {
+                                    mirror_bps += src.bps.unwrap_or(0.0);
+                                }
+                            }
+                            RowPhase::Completed if row.outcome.is_none() => mirror_done += 1,
+                            RowPhase::Failed {
+                                will_fallback: true,
+                                ..
+                            }
+                            | RowPhase::Superseded => mirror_fallback += 1,
+                            _ => {}
+                        }
+                    }
+                    SourceKind::Origin(_) => {
+                        if retain_bytes {
+                            host_bytes = host_bytes.saturating_add(bytes);
+                        }
+                        match &src.phase {
+                            RowPhase::Transferring | RowPhase::Verifying => {
+                                host_active += 1;
+                                if matches!(src.phase, RowPhase::Transferring) {
+                                    host_bps += src.bps.unwrap_or(0.0);
+                                }
+                            }
+                            RowPhase::Completed if row.outcome.is_none() => host_done += 1,
+                            RowPhase::Failed {
+                                will_fallback: true,
+                                ..
+                            }
+                            | RowPhase::Superseded => host_fallback += 1,
+                            _ => {}
+                        }
+                    }
+                    SourceKind::Existing => {
+                        if matches!(src.phase, RowPhase::Completed) && row.outcome.is_none() {
+                            local_ready += 1;
+                        }
+                    }
+                    SourceKind::Manual => {}
+                }
+            }
+        }
+        let mut parts = Vec::new();
+        if mirror_active > 0 || mirror_done > 0 || mirror_fallback > 0 || mirror_bytes > 0 {
+            let mut clauses = Vec::new();
+            if mirror_active > 0 {
+                let mut detail = Vec::new();
+                if mirror_peers > 0 {
+                    detail.push(format!("{mirror_peers} sources"));
+                }
+                if mirror_bps >= 1.0 {
+                    detail.push(format!("{}/s", size(mirror_bps.round() as u64)));
+                }
+                if detail.is_empty() {
+                    clauses.push(format!("{mirror_active} active"));
+                } else {
+                    clauses.push(format!("{mirror_active} active ({})", detail.join(", ")));
+                }
+            }
+            if mirror_done > 0 {
+                clauses.push(format!("{mirror_done} done"));
+            }
+            if mirror_fallback > 0 {
+                clauses.push(format!("{mirror_fallback} fallback"));
+            }
+            let mut seg = format!("mirror network: {}", clauses.join(", "));
+            if mirror_bytes > 0 {
+                seg.push_str(&format!(" ({})", size(mirror_bytes)));
+            }
+            parts.push(seg);
+        }
+        if host_active > 0 || host_done > 0 || host_fallback > 0 || host_bytes > 0 {
+            let mut clauses = Vec::new();
+            if host_active > 0 {
+                if host_bps >= 1.0 {
+                    clauses.push(format!(
+                        "{host_active} active ({}/s)",
+                        size(host_bps.round() as u64)
+                    ));
+                } else {
+                    clauses.push(format!("{host_active} active"));
+                }
+            }
+            if host_done > 0 {
+                clauses.push(format!("{host_done} done"));
+            }
+            if host_fallback > 0 {
+                clauses.push(format!("{host_fallback} fallback"));
+            }
+            let mut seg = format!("direct host: {}", clauses.join(", "));
+            if host_bytes > 0 {
+                seg.push_str(&format!(" ({})", size(host_bytes)));
+            }
+            parts.push(seg);
+        }
+        if local_ready > 0 {
+            parts.push(format!("local: {local_ready} ready"));
+        }
+        let source_stats = (!parts.is_empty()).then(|| format!("Sources — {}", parts.join(" | ")));
+        super::automation::DownloadsStatsSnapshot {
+            status: self.status(),
+            source_stats,
+            active: self.is_active(),
+            mirror_active,
+            mirror_peers,
+            mirror_bps: mirror_bps.round() as u64,
+            mirror_done,
+            mirror_fallback,
+            mirror_bytes,
+            host_active,
+            host_bps: host_bps.round() as u64,
+            host_done,
+            host_fallback,
+            host_bytes,
+            local_ready,
+        }
+    }
+
+    fn source_stats(&self) -> Option<String> {
+        self.stats_snapshot().source_stats
+    }
+
     pub fn show(&self, ui: &mut egui::Ui) -> Option<Action> {
         let mut action = None;
         ui.label(egui::RichText::new(self.status()).strong());
+        if let Some(stats) = self.source_stats() {
+            ui.label(stats);
+        }
         for line in &self.header {
             ui.label(line);
         }
@@ -657,11 +884,16 @@ impl SourceRow {
         };
         let peers = self
             .peers
-            .map(|p| format!(", {p} peers"))
+            .map(|p| format!(", {p} sources"))
+            .unwrap_or_default();
+        let rate = self
+            .bps
+            .filter(|v| *v >= 1.0)
+            .map(|v| format!(", {}/s", size(v.round() as u64)))
             .unwrap_or_default();
         match &self.phase {
             RowPhase::Resolving => "resolving".into(),
-            RowPhase::Transferring => format!("transferring {}{peers}", progress()),
+            RowPhase::Transferring => format!("transferring {}{peers}{rate}", progress()),
             RowPhase::Verifying => "verifying SHA-256".into(),
             RowPhase::Completed => "completed and verified".into(),
             RowPhase::Failed {
@@ -805,18 +1037,16 @@ impl TargetRow {
 
 fn source_text(kind: SourceKind) -> String {
     match kind {
-        SourceKind::Existing => "Existing file".into(),
-        SourceKind::Origin(provider) => format!(
-            "Origin ({})",
-            match provider {
-                Provider::Direct => "direct HTTPS",
-                Provider::Nexus => "Nexus Mods",
-                Provider::DeadlyStream => "DeadlyStream",
-                Provider::Mega => "MEGA",
-                Provider::GameFront => "GameFront",
-            }
-        ),
-        SourceKind::Peer => "Peer".into(),
+        SourceKind::Existing => "Local".into(),
+        SourceKind::Origin(provider) => match provider {
+            Provider::Direct => "Direct HTTPS",
+            Provider::Nexus => "Nexus Mods",
+            Provider::DeadlyStream => "DeadlyStream",
+            Provider::Mega => "MEGA",
+            Provider::GameFront => "GameFront",
+        }
+        .into(),
+        SourceKind::Peer => "Mirror network".into(),
         SourceKind::Manual => "Manual".into(),
     }
 }
@@ -842,7 +1072,7 @@ fn skip_text(reason: SkipReason) -> &'static str {
     }
 }
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
     if bytes < 1024 {
         return format!("{bytes} B");

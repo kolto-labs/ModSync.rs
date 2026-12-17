@@ -138,6 +138,26 @@ pub fn unpack(
 ) -> Result<Vec<Entry>> {
     process(path, name, options, cancelled, true, false).map(|result| result.files)
 }
+/// Unpack regular files like [`unpack`] and also return explicit directory
+/// entries from the archive as validated relative paths.
+pub(crate) fn unpack_with_directories(
+    path: &Path,
+    name: &Path,
+    options: &Options,
+    cancelled: &AtomicBool,
+) -> Result<(Vec<Entry>, Vec<PathBuf>)> {
+    let result = process(path, name, options, cancelled, true, true)?;
+    let mut directories = Vec::new();
+    for entry in result.original_entries {
+        if entry.is_directory {
+            let relative = literal_relative(entry.path.trim_end_matches('/'))?;
+            if !relative.as_os_str().is_empty() {
+                directories.push(relative);
+            }
+        }
+    }
+    Ok((result.files, directories))
+}
 pub fn verify(path: &Path, name: &Path, options: &Options, cancelled: &AtomicBool) -> Result<()> {
     process(path, name, options, cancelled, false, false).map(|_| ())
 }
@@ -585,6 +605,24 @@ fn find_7z(file: &mut File, cancelled: &AtomicBool) -> Result<u64> {
             }
         }
     }
+}
+
+/// True when the filename has an archive extension that must pass structural
+/// archive verification. Loose mod assets (e.g. `.tga`, `.dlg`) and vendor
+/// installers (`.exe`) are verified by cryptographic SHA-256 instead of
+/// archive unpacking.
+pub fn is_archive_filename(path: &Path) -> bool {
+    let lower = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    lower.ends_with(".zip")
+        || lower.ends_with(".7z")
+        || lower.ends_with(".rar")
+        || lower.ends_with(".tar")
+        || lower.ends_with(".gz")
+        || lower.ends_with(".tgz")
 }
 
 #[cfg(test)]

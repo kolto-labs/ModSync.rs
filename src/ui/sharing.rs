@@ -144,12 +144,14 @@ impl View {
         false
     }
     pub fn edit_gate(&mut self, ui: &mut egui::Ui) -> bool {
+        use super::automation::ResponseExt as _;
         if self.ready() {
             return true;
         }
         ui.label("Pause sharing before editing the guide, folders, or install settings.");
         if ui
             .add_enabled(!self.busy(), egui::Button::new("Pause sharing to edit"))
+            .auto_id("sharing.pause_to_edit", "Pause sharing to edit")
             .clicked()
         {
             self.pause(PauseReason::Mutation);
@@ -514,22 +516,27 @@ impl View {
     }
     pub fn show(&mut self, ui: &mut egui::Ui, guide: Option<&Guide>, allow_resume: bool) {
         ui.horizontal_wrapped(|ui| {
-            ui.strong("Completed sharing");
+            ui.strong("Background transfers");
             if let Some(owner) = &self.owner {
                 let snapshot = owner.snapshot();
                 if snapshot.generation == self.generation {
-                    if snapshot.owner_stopped {
-                        ui.label("Sharing controller stopped.");
+                    let state_label = match snapshot.state {
+                        peer_sharing::State::Sharing => "Active",
+                        peer_sharing::State::Verifying => "Checking",
+                        peer_sharing::State::Paused => "Paused",
+                        peer_sharing::State::Finished => "Idle",
+                        peer_sharing::State::Queued => "Queued",
+                        peer_sharing::State::Stopping => "Stopped",
+                        peer_sharing::State::Failed => "Issue",
+                    };
+                    if snapshot.owner_stopped && snapshot.state != peer_sharing::State::Paused {
+                        ui.label("Paused.");
                     }
                     ui.label(format!(
-                        "{:?}: {} bytes uploaded, {:.1} active minutes",
-                        snapshot.state,
-                        snapshot.uploaded_bytes,
+                        "{state_label}: {}, {:.1} min",
+                        super::downloads_panel::size(snapshot.uploaded_bytes),
                         snapshot.active_millis as f64 / 60_000.0
                     ));
-                    if let Some(identity) = snapshot.identity {
-                        ui.monospace(identity.chars().take(12).collect::<String>());
-                    }
                     if let Some(reason) = snapshot.reason {
                         ui.label(reason);
                     }
@@ -538,7 +545,7 @@ impl View {
             if ui
                 .add_enabled(
                     self.available() && !self.closing,
-                    egui::Button::new("Stop sharing"),
+                    egui::Button::new("Pause"),
                 )
                 .clicked()
             {
@@ -547,7 +554,7 @@ impl View {
             if ui
                 .add_enabled(
                     allow_resume && self.available() && !self.busy() && !self.closing,
-                    egui::Button::new("Resume sharing"),
+                    egui::Button::new("Resume"),
                 )
                 .clicked()
             {
@@ -557,7 +564,6 @@ impl View {
         if !self.status.is_empty() {
             ui.label(&self.status);
         }
-        ui.small("The upload cap applies to completed sharing. Concurrent acquisition sessions have separate caps.");
     }
 }
 

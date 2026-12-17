@@ -59,10 +59,23 @@ impl ProvidedInstallerRunner {
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .env_remove("SESSION_MANAGER")
             .env_remove("XAUTHORITY")
-            .env("DISPLAY", display)
-            .env("QT_QPA_PLATFORM", "xcb")
-            .env("QT_QUICK_BACKEND", "software")
-            .env("LIBGL_ALWAYS_SOFTWARE", "1");
+            .env("DISPLAY", display);
+        if windows_exe {
+            // Wine <= 9 forwards POSIX TMPDIR into Windows child environments, where
+            // Python resolves it onto Z:\... and trips HoloPatcher's temp-dir check;
+            // removing these lets Wine use the prefix-local Temp directory instead.
+            command
+                .env_remove("TMPDIR")
+                .env_remove("TEMP")
+                .env_remove("TMP")
+                .env("WINEDLLOVERRIDES", "mscoree,mshtml=")
+                .env("PYTHONUNBUFFERED", "1");
+        } else {
+            command
+                .env("QT_QPA_PLATFORM", "xcb")
+                .env("QT_QUICK_BACKEND", "software")
+                .env("LIBGL_ALWAYS_SOFTWARE", "1");
+        }
         Ok(command)
     }
 }
@@ -143,11 +156,19 @@ struct WinePrefixGuard {
     done: bool,
 }
 impl WinePrefixGuard {
-    fn server_command(&self, argument: &str, timeout: u64) -> Result<()> {
+    fn server_command(
+        &self,
+        argument: &str,
+        timeout: u64,
+        allow_absent_server: bool,
+    ) -> Result<()> {
         let mut command = Command::new(&self.server);
         command
             .arg(argument)
             .env("WINEPREFIX", &self.prefix)
+            .env_remove("TMPDIR")
+            .env_remove("TEMP")
+            .env_remove("TMP")
             .env_remove("DISPLAY")
             .env_remove("WAYLAND_DISPLAY")
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
@@ -160,9 +181,15 @@ impl WinePrefixGuard {
             std::time::Duration::from_secs(timeout),
             &cancel,
         )?;
+        let ok_exit =
+            receipt.exit_code == Some(0) || (allow_absent_server && receipt.exit_code == Some(1));
         ensure!(
-            !receipt.cancelled && receipt.failure.is_none() && receipt.exit_code == Some(0),
-            "Dedicated Wine prefix quiescence is unproven; keep checkpoint pending and do not restore while writers may remain"
+            !receipt.cancelled && receipt.failure.is_none() && ok_exit,
+            "Dedicated Wine prefix quiescence is unproven; keep checkpoint pending and do not restore while writers may remain (arg={}, exit={:?}, cancelled={}, failure={:?})",
+            argument,
+            receipt.exit_code,
+            receipt.cancelled,
+            receipt.failure
         );
         Ok(())
     }
@@ -186,7 +213,7 @@ impl WinePrefixGuard {
             done: true,
         };
         // Wait without killing any pre-existing server; refuse a busy prefix.
-        guard.server_command("-w", 10)?;
+        guard.server_command("-w", 10, false)?;
         recovery::atomic_write(
             &guard.pending,
             &serde_json::to_vec_pretty(&serde_json::json!({
@@ -202,8 +229,8 @@ impl WinePrefixGuard {
         if self.done {
             return Ok(());
         }
-        self.server_command("-k", 30)?;
-        self.server_command("-w", 30)?;
+        self.server_command("-k", 30, true)?;
+        self.server_command("-w", 30, false)?;
         fs::remove_file(&self.pending)?;
         fs::File::open(self.pending.parent().context("Wine marker has no parent")?)?.sync_all()?;
         self.done = true;
@@ -231,7 +258,10 @@ impl RunnerSession {
         runner: &ProvidedInstallerRunner,
         executable: &Path,
         roots: &Roots,
+        checkpoint_lock: &recovery::Lock,
+        operation: &crate::checkpoint::OperationIntent,
     ) -> Result<Self> {
+        crate::checkpoint::external_writer::Gate::require_owner(roots, checkpoint_lock, operation)?;
         let requests = fs::canonicalize(&runner.request_dir)?;
         ensure!(
             !requests.join("wine-prefix-active.json").try_exists()?,
@@ -274,6 +304,8 @@ impl RunnerSession {
         let headless = HeadlessServer::start(&runner.xvfb)?;
         let gate = crate::checkpoint::external_writer::Gate::register(
             roots,
+            checkpoint_lock,
+            operation,
             &requests,
             prefix.as_ref().map(|value| value.prefix.as_path()),
         )?;
@@ -366,7 +398,19 @@ impl Engine {
                 && !requests.starts_with(&self.settings.roots.game),
             "Installer request storage must be outside mod and game trees"
         );
-        let (_stage, staged_base) = patcher_prepare::stage(base, &self.settings.cancelled)?;
+        let source_package =
+            backend_contract::PackageIdentity::capture(base, &self.settings.cancelled)?;
+        let staging_parent = requests.join("staged-packages");
+        fs::create_dir_all(&staging_parent)?;
+        let (_stage, staged_base) =
+            patcher_prepare::stage_in(&staging_parent, base, &self.settings.cancelled)?;
+        ensure!(
+            backend_contract::PackageIdentity::capture(&staged_base, &self.settings.cancelled)?
+                == source_package
+                && backend_contract::PackageIdentity::capture(base, &self.settings.cancelled)?
+                    == source_package,
+            "Supplied installer package changed during staging"
+        );
         let staged_executable = staged_base.join(
             source
                 .file_name()
@@ -438,13 +482,19 @@ impl Engine {
             }
         }
         clear_patcher_logs(&staged_base)?;
-        let checkpoints =
-            crate::checkpoint::Store::open(&self.settings.roots)?.pending_operations()?;
-        ensure!(
-            !checkpoints.is_empty(),
-            "Supplied installer execution requires an active durable checkpoint operation"
-        );
-        let mut session = RunnerSession::start(runner, &staged_executable, &self.settings.roots)?;
+        let prepared_package =
+            backend_contract::PackageIdentity::capture(&staged_base, &self.settings.cancelled)?;
+        let (checkpoint_lock, operation) = self.checkpoint_process.as_ref().context(
+            "Supplied installer execution requires its owned Materializing checkpoint operation",
+        )?;
+        let checkpoints = [operation.clone()];
+        let mut session = RunnerSession::start(
+            runner,
+            &staged_executable,
+            &self.settings.roots,
+            checkpoint_lock,
+            operation,
+        )?;
         let headless = &session.headless;
         let request_id = uuid::Uuid::new_v4().to_string();
         let request_path = requests.join(format!("{request_id}.json"));
@@ -453,10 +503,19 @@ impl Engine {
             "sourceExecutable": source, "stagedExecutable": staged_executable, "executableSha256": source_hash,
             "gameTarget": destination, "namespaceIndex": namespace, "namespaceName": namespace_name,
             "iniName": ini, "headlessDisplay": headless.display, "headlessServerPid": headless.child.id(), "checkpointOperations": checkpoints,
-            "argumentsPassedToExecutable": [], "checkpointCommitVerified": false, "laneParityVerified": false
+            "argumentsPassedToExecutable": [], "checkpointCommitVerified": false, "laneParityVerified": false,
+            "backendInputEvidence": { "schemaVersion": 1, "kind": "suppliedExecutable",
+                "instruction": instruction, "sourcePackage": source_package, "preparedPackage": prepared_package,
+                "originalGuideAuthorityVerified": false, "effectPredictionVerified": false }
         });
         let mut command = runner.command(&staged_executable, &headless.display)?;
         command.current_dir(&staged_base);
+        request["launch"] = backend_contract::launch_identity(&command)?;
+        ensure!(
+            backend_contract::PackageIdentity::capture(&staged_base, &self.settings.cancelled)?
+                == prepared_package,
+            "Supplied installer prepared input changed before submission"
+        );
         recovery::atomic_write(&request_path, &serde_json::to_vec_pretty(&request)?)?;
         fs::File::open(&requests)?.sync_all()?;
         emit(Event {
@@ -471,10 +530,31 @@ impl Engine {
                 .as_ref()
                 .is_ok_and(|receipt| receipt.no_child_started || receipt.process_group_quiescent),
         );
+        // Preserve process evidence even when writer quiescence cannot be proven.
+        // Never inspect mutable installer logs while a writer may still be alive.
+        if let Ok(receipt) = &result {
+            request["processReceipt"] = serde_json::json!({ "exitCode": receipt.exit_code, "cancelled": receipt.cancelled, "failure": receipt.failure, "processGroupQuiescent": receipt.process_group_quiescent, "noChildStarted": receipt.no_child_started, "stdout": receipt.stdout, "stderr": receipt.stderr });
+        } else if let Err(error) = &result {
+            request["processError"] = format!("{error:#}").into();
+        }
+        request["writerQuiescenceVerified"] = quiescence.is_ok().into();
+        let captured_log = if quiescence.is_ok() {
+            let log = patcher_install_log(&staged_base);
+            match &log {
+                Ok((path, content)) => {
+                    request["installLog"] = serde_json::json!({
+                        "path": path, "sha256": format!("{:x}", Sha256::digest(content.as_bytes())), "text": content
+                    })
+                }
+                Err(error) => request["installLogError"] = format!("{error:#}").into(),
+            }
+            Some(log)
+        } else {
+            None
+        };
         let verification = (|| -> Result<()> {
             quiescence?;
             let receipt = result?;
-            request["processReceipt"] = serde_json::json!({ "exitCode": receipt.exit_code, "cancelled": receipt.cancelled, "failure": receipt.failure, "processGroupQuiescent": receipt.process_group_quiescent, "noChildStarted": receipt.no_child_started, "stdout": receipt.stdout, "stderr": receipt.stderr });
             for text in [&receipt.stdout, &receipt.stderr] {
                 if !text.is_empty() {
                     emit(Event {
@@ -498,8 +578,8 @@ impl Engine {
                 "Supplied installer exited {:?}; restore before retrying",
                 receipt.exit_code
             );
-            let (log, content) = patcher_install_log(&staged_base)?;
-            request["installLog"] = serde_json::json!({ "path": log, "sha256": format!("{:x}", Sha256::digest(content.as_bytes())), "text": content });
+            let (log, content) =
+                captured_log.context("Installer log capture requires writer quiescence")??;
             emit(Event {
                 component: instruction.action.clone(),
                 step: 0,

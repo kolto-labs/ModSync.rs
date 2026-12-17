@@ -1,6 +1,6 @@
 // Mounts the Marketplace preview and keeps it in step with the site's appearance.
 // ModSync style: dark lets the Marketplace's own K1 / TSL / Light switcher choose;
-// light pins it to Light. Kolto Labs and Classic: the Marketplace borrows the site
+// light pins it to Light. Classic: the Marketplace borrows the site
 // palette (marketplace.css), so only light vs dark matters for its rating colours.
 (function () {
   var mount = document.getElementById('marketplace');
@@ -12,7 +12,7 @@
   var root = document.documentElement;
   var reactRoot = window.ReactDOM.createRoot(mount);
   function render() {
-    var style = root.dataset.siteStyle || 'kolto';
+    var style = root.dataset.siteStyle || 'classic';
     var light = root.dataset.theme === 'light';
     var modsync = style === 'modsync';
     var props = {

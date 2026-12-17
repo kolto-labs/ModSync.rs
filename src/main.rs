@@ -3,9 +3,11 @@ mod cli_acquisition;
 mod cli_compat;
 mod cli_session;
 mod easy_cli;
+mod execute_runner_cli;
 mod maintenance_cli;
 mod profile_cli;
 mod protocol_cli;
+mod provided_cli;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use modsync::{Engine, Guide, PatcherEngine, Settings, download, paths::Roots, recovery};
@@ -59,6 +61,23 @@ enum Action {
     Maintenance(maintenance_cli::MaintenanceArgs),
     /// Open the desktop installer (also the default with no command).
     Gui {
+        /// Stream full desktop installation and validation events to stderr.
+        #[arg(long)]
+        stream_output: bool,
+        /// Retain verified component boundaries for desktop installation.
+        #[arg(long)]
+        component_checkpoints: bool,
+        /// Load a Markdown guide in source order after direct-Markdown preflight.
+        #[arg(long)]
+        direct_markdown: bool,
+        /// Select the patcher for this desktop invocation.
+        #[arg(long, value_enum)]
+        patcher_engine: Option<PatcherEngineArg>,
+        /// Explicit executable for the selected desktop patcher.
+        #[arg(long, requires = "patcher_engine")]
+        patcher: Option<PathBuf>,
+        #[command(flatten)]
+        execute_runner: execute_runner_cli::ExecuteRunnerArgs,
         #[arg(long)]
         settings_dir: Option<PathBuf>,
         #[arg(long)]
@@ -85,6 +104,9 @@ enum Action {
         /// Per-invocation CA for isolated loopback HTTPS archive probes.
         #[arg(long, hide = true)]
         extra_ca_file: Option<PathBuf>,
+        /// Private automation control socket for headless semantic UI driving.
+        #[arg(long, hide = true)]
+        automation_socket: Option<PathBuf>,
     },
     /// Run an explicitly trusted HoloPatcher backend outside a guide install.
     #[command(name = "holopatcher")]
@@ -307,10 +329,15 @@ enum Action {
         #[arg(long)]
         exclude_incoming_only: bool,
     },
+    /// Print the selected execution order and shared base/remaining phase plan.
+    /// Reads only the supplied guide; never validates or installs game content.
+    PhasePlan { input: PathBuf },
     /// Print the resolved selection without downloading or installing.
     Selection(SelectionArgs),
     /// Simulate instructions without changing the game or mod directory.
     Validate(InstallArgs),
+    /// Predict the ordered final filesystem without changing game or mod roots.
+    Predict(InstallArgs),
     /// Report conflicting simulated game-file writes as JSON, without installing.
     Conflicts(InstallArgs),
     /// Validate, snapshot, then install in dependency order. Stop at the first failure.
@@ -349,6 +376,9 @@ enum Action {
         /// Draft instructions from prose; generated steps require review before installation.
         #[arg(long)]
         parse_directions: bool,
+        /// Omit empty instruction defaults from TOML, preserving their complete loaded model.
+        #[arg(long)]
+        compact_instruction_defaults: bool,
         /// Mark a component's displayed drafts reviewed (GUID; repeat for multiple components).
         #[arg(long)]
         review_draft: Vec<String>,
@@ -387,44 +417,114 @@ enum Action {
         #[arg(long)]
         max_expanded_bytes: Option<u64>,
     },
-    /// Fetch one content-addressed archive from a BitTorrent swarm through a SOCKS5 proxy.
+    #[command(hide = true)]
     TorrentDownload {
         magnet: String,
         output: PathBuf,
-        /// Coordinate nested outputs with installation/maintenance of this root.
         #[arg(long)]
         source_dir: Option<PathBuf>,
-        /// Required content identity; the torrent is discarded on mismatch.
         #[arg(long)]
         sha256: String,
-        /// Known seeder address from torrent-seed; repeat for fallbacks. Dialed through the proxy.
         #[arg(long)]
         peer: Vec<std::net::SocketAddr>,
-        /// Optional expanded-byte budget for the integrity check.
         #[arg(long)]
         max_expanded_bytes: Option<u64>,
-        /// Authored info dictionary (base64), from the guide's TorrentInfo or torrent-seed's torrentInfo.
         #[arg(long)]
         torrent_info: Option<String>,
         #[command(flatten)]
         proxy: TorrentProxyArgs,
     },
-    /// Validate and seed one archive until Ctrl+C; prints its magnet and SHA-256.
+    #[command(hide = true)]
     TorrentSeed {
-        archive: PathBuf,
-        /// Optional tracker announce URL; repeat to add fallbacks. Only http(s) trackers are used through the proxy.
+        archive: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        url: Option<String>,
+        #[arg(long, hide = true)]
+        source_dir: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        filename: Option<String>,
+        #[arg(long, hide = true)]
+        sha256: Option<String>,
+        #[arg(long, hide = true)]
+        settings_dir: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        nexus_mods_api_key: Option<String>,
+        #[arg(long, hide = true)]
+        nexus_api_base: Option<String>,
+        #[arg(long, hide = true)]
+        deadlystream_base: Option<String>,
+        #[arg(long, hide = true)]
+        mega_api_base: Option<String>,
+        #[arg(long, hide = true)]
+        extra_ca_file: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        max_expanded_bytes: Option<u64>,
+        #[arg(long, hide = true)]
+        scratch_dir: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        plain: bool,
         #[arg(long)]
         tracker: Vec<String>,
-        /// Share under this authored magnet instead of creating a new torrent.
         #[arg(long)]
         authored_magnet: Option<String>,
-        /// Authored info dictionary (base64) to serve as is; needs --authored-magnet.
         #[arg(long)]
         torrent_info: Option<String>,
         #[command(flatten)]
         proxy: TorrentProxyArgs,
     },
-    /// Verify a local archive against an authored magnet and optional TorrentInfo without networking.
+    #[command(hide = true)]
+    TorrentDerive {
+        #[arg(long, hide = true)]
+        archive: Option<PathBuf>,
+        #[arg(long = "url", hide = true)]
+        url: Vec<String>,
+        #[arg(long, hide = true)]
+        source_dir: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        filename: Option<String>,
+        #[arg(long, hide = true)]
+        sha256: Option<String>,
+        #[arg(long, hide = true)]
+        settings_dir: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        nexus_mods_api_key: Option<String>,
+        #[arg(long, hide = true)]
+        nexus_api_base: Option<String>,
+        #[arg(long, hide = true)]
+        deadlystream_base: Option<String>,
+        #[arg(long, hide = true)]
+        mega_api_base: Option<String>,
+        #[arg(long, hide = true)]
+        extra_ca_file: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        max_expanded_bytes: Option<u64>,
+        #[arg(long, hide = true)]
+        scratch_dir: Option<PathBuf>,
+        #[arg(long, hide = true)]
+        json_array: bool,
+        #[arg(long, hide = true)]
+        seed: bool,
+        #[arg(long, hide = true)]
+        tracker: Vec<String>,
+        #[command(flatten)]
+        proxy: TorrentProxyArgs,
+    },
+    #[command(hide = true)]
+    TorrentSeedCatalog {
+        #[arg(long)]
+        objects_dir: PathBuf,
+        #[arg(long)]
+        catalog: Option<PathBuf>,
+        #[arg(long, default_value_t = 51413)]
+        listen_port: u16,
+        #[arg(long, default_value_t = 0)]
+        upload_kibps: u32,
+        #[arg(long, default_value_t = 8)]
+        concurrent_init: usize,
+        #[arg(long)]
+        tracker: Vec<String>,
+    },
+    #[command(hide = true)]
     TorrentInspect {
         archive: PathBuf,
         magnet: String,
@@ -453,7 +553,7 @@ enum Action {
     /// Report the provider selected for an HTTP(S) URL without downloading it.
     DownloadProvider { url: String },
     /// Plan and run the selected-guide acquisition for every selected component with
-    /// resources: existing/Origin/Peer sources, optional recording and FOMOD follow-ups.
+    /// resources, optional recording and FOMOD follow-ups.
     FetchDownloads {
         #[arg(long)]
         input: PathBuf,
@@ -496,8 +596,7 @@ enum Action {
         /// Per-invocation CA for isolated loopback HTTPS archive probes.
         #[arg(long, hide = true)]
         extra_ca_file: Option<PathBuf>,
-        /// Overrides the stored peerMode; peerSharing=false always wins regardless.
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, hide = true)]
         peer_mode: Option<PeerModeArg>,
         /// Existing scratch folder outside the game and mod trees (defaults to system temp).
         #[arg(long)]
@@ -671,6 +770,18 @@ struct ConversionProcessing {
     download: bool,
     #[arg(long)]
     source_path: Option<PathBuf>,
+    /// Bind the pinned K1 widescreen profile to its three original guide owners.
+    #[arg(long, requires_all = ["source_path", "k1_source_guide", "k1_galaxy_namespace"])]
+    k1_widescreen_profile: Option<String>,
+    /// Explicit source-derived Steam 3C-FD preparation before the complete K2 ModList.
+    #[arg(long, value_parser = ["steam-windows-source-3cfd-v1"])]
+    k2_preparation_profile: Option<String>,
+    /// Original pinned K1 Markdown guide used to reconstruct complete source context.
+    #[arg(long, requires = "k1_widescreen_profile")]
+    k1_source_guide: Option<PathBuf>,
+    /// Explicit Galaxy Map Fix Pack namespace; this fixed profile admits Vanilla.
+    #[arg(long, requires = "k1_widescreen_profile", value_parser = ["Vanilla"])]
+    k1_galaxy_namespace: Option<String>,
     /// JSON object mapping guide link URLs to archive filename(s) in --source-path; mapped links bypass filename matching in --auto-generate-local.
     #[arg(long, requires = "source_path")]
     archive_map: Option<PathBuf>,
@@ -694,6 +805,13 @@ enum ValidationOutput {
 
 #[derive(Args)]
 struct InstallArgs {
+    #[command(flatten)]
+    execute_runner: execute_runner_cli::ExecuteRunnerArgs,
+    /// Write SHA-256 inventories at each reached instruction to a fresh directory.
+    #[arg(long)]
+    filesystem_trace: Option<PathBuf>,
+    #[command(flatten)]
+    provided: provided_cli::ProvidedArgs,
     /// Suppress post-download configuration; unresolved installers still block installation.
     #[arg(long)]
     fomod_skip: bool,
@@ -787,14 +905,14 @@ struct InstallArgs {
     /// Trust this guide to run programs with your user permissions.
     #[arg(long)]
     allow_processes: bool,
-    /// Patcher executable for Patcher instructions.
+    /// External executable for Patcher instructions (overrides the linked OdyPatcher default).
     #[arg(
         long,
         visible_alias = "kpatcher-path",
         visible_alias = "odypatcher-path"
     )]
     patcher: Option<PathBuf>,
-    /// CLI patcher backend for Patcher instructions.
+    /// Patcher backend (saved preference, otherwise linked OdyPatcher); mod-packaged runs each authenticated shipped installer GUI.
     #[arg(long, value_enum, ignore_case = true)]
     patcher_engine: Option<PatcherEngineArg>,
     /// Existing scratch folder outside the game and mod trees (defaults to system temp).
@@ -1105,6 +1223,7 @@ fn validate_without_roots(
         (args.non_interactive, "--non-interactive"),
         (args.direct_markdown, "--direct-markdown"),
         (args.allow_processes, "--allow-processes"),
+        (args.execute_runner.is_configured(), "--execute-request-dir"),
         (args.patcher.is_some(), "--patcher"),
         (args.patcher_engine.is_some(), "--patcher-engine"),
         (args.scratch_dir.is_some(), "--scratch-dir"),
@@ -1194,6 +1313,8 @@ enum PatcherEngineArg {
     K,
     #[value(name = "holo-patcher", alias = "Holopatcher", alias = "holopatcher")]
     Holo,
+    #[value(name = "mod-packaged", alias = "ModPackaged")]
+    ModPackaged,
 }
 impl From<PatcherEngineArg> for PatcherEngine {
     fn from(value: PatcherEngineArg) -> Self {
@@ -1201,6 +1322,7 @@ impl From<PatcherEngineArg> for PatcherEngine {
             PatcherEngineArg::Ody => Self::OdyPatcher,
             PatcherEngineArg::K => Self::KPatcher,
             PatcherEngineArg::Holo => Self::HoloPatcher,
+            PatcherEngineArg::ModPackaged => Self::ModPackaged,
         }
     }
 }
@@ -1293,6 +1415,26 @@ fn process_conversion_inner(
     input: Option<&std::path::Path>,
     cancelled: &std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<()> {
+    if let Some(profile) = &options.k1_widescreen_profile {
+        modsync::k1_widescreen_recipe::bind_guide(
+            guide,
+            profile,
+            options
+                .k1_galaxy_namespace
+                .as_deref()
+                .context("K1 namespace required")?,
+            options
+                .k1_source_guide
+                .as_deref()
+                .context("K1 source guide required")?,
+            options
+                .source_path
+                .as_deref()
+                .context("K1 source archives required")?,
+            &modsync::archive::Options::default(),
+            cancelled,
+        )?;
+    }
     if let Some(path) = &options.spoiler_free {
         let text = modsync::editor::read_document(path)?;
         let overlay = modsync::spoiler::apply_markdown(guide, &text)?;
@@ -1374,9 +1516,23 @@ fn process_conversion_inner(
         conversion_cancelled(cancelled)?;
         let resolved = load_resolved_archives(path, guide)?;
         modsync::draft::generate_method_contexts(guide);
-        let reports = modsync::archive_generation::resolved::generate(
+        let files: Vec<_> = resolved
+            .iter()
+            .map(|request| request.files.clone())
+            .collect();
+        let vendor_languages = resolved
+            .iter()
+            .filter_map(|request| {
+                request
+                    .vendor_language
+                    .as_ref()
+                    .map(|language| (request.component_guid.clone(), language.clone()))
+            })
+            .collect();
+        let reports = modsync::archive_generation::resolved::generate_with_vendor_languages(
             guide,
-            &resolved,
+            &files,
+            &vendor_languages,
             options.source_path.as_deref(),
             &modsync::archive::Options::default(),
             cancelled,
@@ -1412,6 +1568,11 @@ fn process_conversion_inner(
             eprintln!("Warning: {warning}");
         }
     }
+    if let Some(profile) = &options.k2_preparation_profile {
+        modsync::k2_preparation::bind_guide(guide, profile)?;
+    } else {
+        modsync::k2_preparation::rebind_if_present(guide)?;
+    }
     conversion_cancelled(cancelled)?;
     Ok(())
 }
@@ -1419,7 +1580,7 @@ fn process_conversion_inner(
 fn load_resolved_archives(
     path: &std::path::Path,
     guide: &Guide,
-) -> Result<Vec<modsync::archive_generation::resolved::ResolvedFiles>> {
+) -> Result<Vec<modsync::archive_generation::resolved::ResolvedRequest>> {
     use anyhow::ensure;
     use std::collections::BTreeSet;
 
@@ -1437,7 +1598,7 @@ fn load_resolved_archives(
         bytes.len() <= 8 * 1024 * 1024,
         "Resolved archive input exceeds 8 MiB"
     );
-    let resolved: Vec<modsync::archive_generation::resolved::ResolvedFiles> =
+    let resolved: Vec<modsync::archive_generation::resolved::ResolvedRequest> =
         serde_json::from_slice(&bytes)?;
     ensure!(
         !resolved.is_empty() && resolved.len() <= 4096,
@@ -1467,6 +1628,11 @@ fn load_resolved_archives(
         total_files = total_files
             .checked_add(binding.filenames.len())
             .context("Resolved archive filename count overflow")?;
+        let reviewed_vendor = binding.vendor_language.as_deref() == Some("english")
+            && binding.component_guid == modsync::vendor_installer::GUID
+            && binding.filenames == [modsync::vendor_installer::FILENAME]
+            && binding.sha256.as_deref() == Some(modsync::vendor_installer::SHA256)
+            && binding.size_bytes == Some(modsync::vendor_installer::SIZE);
         for filename in &binding.filenames {
             ensure!(
                 !filename.is_empty()
@@ -1480,14 +1646,19 @@ fn load_resolved_archives(
                 "Resolved archive filename must be a safe literal basename"
             );
             ensure!(
-                matches!(
-                    std::path::Path::new(filename)
-                        .extension()
-                        .and_then(|extension| extension.to_str())
-                        .map(str::to_ascii_lowercase)
-                        .as_deref(),
-                    Some("zip" | "7z" | "rar")
-                ),
+                reviewed_vendor
+                    || modsync::archive_generation::reviewed_manual::allows_raw_input(
+                        &binding.component_guid,
+                        filename,
+                    )?
+                    || matches!(
+                        std::path::Path::new(filename)
+                            .extension()
+                            .and_then(|extension| extension.to_str())
+                            .map(str::to_ascii_lowercase)
+                            .as_deref(),
+                        Some("zip" | "7z" | "rar")
+                    ),
                 "Resolved archive filename must name a ZIP, 7z, or RAR archive"
             );
             total_name_bytes = total_name_bytes
@@ -1595,6 +1766,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
         command,
         Some(
             Action::Validate(_)
+                | Action::Predict(_)
                 | Action::Install(_)
                 | Action::FetchDownloads { .. }
                 | Action::FomodInspect { .. }
@@ -1614,6 +1786,12 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             GuiInvocation::default(),
         ),
         Some(Action::Gui {
+            stream_output,
+            component_checkpoints,
+            direct_markdown,
+            patcher_engine,
+            patcher,
+            execute_runner,
             settings_dir,
             input,
             game_dir,
@@ -1624,6 +1802,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             nexus_mods_api_key,
             nexus_api_base,
             extra_ca_file,
+            automation_socket,
         }) => gui(
             input,
             game_dir,
@@ -1632,7 +1811,13 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             protocol,
             allow_multiple_instances,
             GuiInvocation {
+                stream_output,
+                component_checkpoints,
+                direct_markdown,
+                patcher_override: patcher_engine.map(|engine| (engine.into(), patcher)),
+                execute_runner: execute_runner.build()?,
                 easy_session,
+                automation_socket,
                 probe: GuiProbe {
                     nexus_mods_api_key,
                     nexus_api_base,
@@ -2462,6 +2647,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             output_path,
             stdin,
             format,
+            compact_instruction_defaults,
             parse_directions,
             review_draft,
             review_verified_drafts,
@@ -2473,11 +2659,11 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                 use std::io::Read;
                 let mut bytes = Vec::new();
                 std::io::stdin()
-                    .take(8 * 1024 * 1024 + 1)
+                    .take(32 * 1024 * 1024 + 1)
                     .read_to_end(&mut bytes)?;
                 ensure!(
-                    bytes.len() <= 8 * 1024 * 1024,
-                    "Conversion input exceeds 8 MiB"
+                    bytes.len() <= 32 * 1024 * 1024,
+                    "Conversion input exceeds 32 MiB"
                 );
                 // The qualified UTF-8 console path retains replacement characters;
                 // file ingestion separately replaces them with underscores.
@@ -2526,7 +2712,8 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             }
             let format = format.as_deref().unwrap_or("toml");
             conversion_cancelled(&cancelled)?;
-            let text = guide.render(format)?;
+            let text = guide
+                .render_with_compact_instruction_defaults(format, compact_instruction_defaults)?;
             conversion_cancelled(&cancelled)?;
             if let Some(path) = output_path.as_ref().or(output.as_ref()) {
                 if processing.download
@@ -2750,6 +2937,13 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                 scratch_dir: scratch_dir.clone(),
                 max_expanded_bytes,
             };
+            if effective_mode != p2p::PeerMode::Off {
+                if let Some(dir) = settings_dir.as_deref() {
+                    let _ = modsync::resource_index::load_dynamic_dir(dir);
+                } else if let Ok(default_dir) = modsync::profiles::settings_directory(None) {
+                    let _ = modsync::resource_index::load_dynamic_dir(&default_dir);
+                }
+            }
             let plan_options = orchestrator::PlanOptions {
                 source_dir: source_dir.clone(),
                 resolution: None,
@@ -2798,6 +2992,11 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                 return Ok(());
             }
 
+            let effective_peer_dir = settings_dir.clone().or_else(|| {
+                modsync::profiles::settings_directory(None)
+                    .ok()
+                    .filter(|dir| std::fs::create_dir_all(dir).is_ok())
+            });
             let peer: Option<Arc<dyn modsync::acquisition::Acquire>> =
                 match (effective_mode, peer_settings) {
                     (p2p::PeerMode::Off, _) => None,
@@ -2805,7 +3004,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                         &execution,
                         peer_settings,
                         archive_options.clone(),
-                        settings_dir.clone(),
+                        effective_peer_dir,
                     ))),
                     // Unreachable: effective_mode is only non-Off when peer_settings was
                     // actually read (see above).
@@ -3058,16 +3257,183 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
         }
         Some(Action::TorrentSeed {
             archive,
+            url,
+            source_dir,
+            filename,
+            sha256,
+            settings_dir,
+            nexus_mods_api_key,
+            nexus_api_base,
+            deadlystream_base,
+            mega_api_base,
+            extra_ca_file,
+            max_expanded_bytes,
+            scratch_dir,
+            plain,
             tracker,
             authored_magnet,
             torrent_info,
             proxy,
-        }) => modsync::p2p::cli_seed(
-            &archive,
+        }) => {
+            ensure!(
+                !(archive.is_some() && url.is_some()),
+                "Supply either an archive path or --url, not both"
+            );
+            ensure!(
+                archive.is_some() || url.is_some(),
+                "Supply an archive path or --url"
+            );
+            if let Some(archive_path) = archive {
+                modsync::p2p::cli_seed(
+                    &archive_path,
+                    tracker,
+                    authored_magnet.as_deref(),
+                    torrent_info.as_deref(),
+                    plain,
+                    &proxy.into(),
+                )
+            } else {
+                ensure!(!plain, "--plain cannot be used with --url");
+                ensure!(
+                    authored_magnet.is_none() && torrent_info.is_none(),
+                    "--authored-magnet and --torrent-info cannot be used with --url"
+                );
+                let cancelled = modsync::p2p::stop_signal_flag()?;
+                let loopback_ca = extra_ca_file
+                    .as_deref()
+                    .map(modsync::download::LoopbackCa::from_pem_file)
+                    .transpose()?;
+                let request = modsync::download_orchestrator::LinkIdentityRequest {
+                    url: url.unwrap(),
+                    filename,
+                    expected_sha256: sha256,
+                    work_dir: source_dir,
+                    settings_dir,
+                    archive: modsync::archive::Options {
+                        scratch_dir,
+                        max_expanded_bytes,
+                    },
+                    nexus_api_key: nexus_mods_api_key,
+                    nexus_api_base,
+                    deadlystream_base,
+                    mega_api_base,
+                };
+                let batch = modsync::download_orchestrator::derive_from_download_link_with_paths(
+                    &request,
+                    loopback_ca.as_ref(),
+                    &cancelled,
+                )?;
+                modsync::p2p::cli_seed_derived_batch(&batch.items, tracker, &proxy.into())
+            }
+        }
+        Some(Action::TorrentDerive {
+            archive,
+            url,
+            source_dir,
+            filename,
+            sha256,
+            settings_dir,
+            nexus_mods_api_key,
+            nexus_api_base,
+            deadlystream_base,
+            mega_api_base,
+            extra_ca_file,
+            max_expanded_bytes,
+            scratch_dir,
+            json_array,
+            seed,
             tracker,
-            authored_magnet.as_deref(),
-            torrent_info.as_deref(),
-            &proxy.into(),
+            proxy,
+        }) => {
+            ensure!(
+                archive.is_some() || !url.is_empty(),
+                "Supply --archive or --url"
+            );
+            let archive_options = modsync::archive::Options {
+                scratch_dir,
+                max_expanded_bytes,
+            };
+            if let Some(archive_path) = archive {
+                let cancelled = modsync::p2p::stop_signal_flag()?;
+                let entry = modsync::p2p::derive_encrypted_torrent_cancelled(
+                    &archive_path,
+                    &url,
+                    &archive_options,
+                    &cancelled,
+                )?;
+                if let Some(expected) = sha256.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    ensure!(
+                        entry.sha256.eq_ignore_ascii_case(expected),
+                        "Archive SHA-256 {} does not match expected {}",
+                        entry.sha256,
+                        expected
+                    );
+                }
+                let entry =
+                    modsync::resource_index::register_entry(entry, settings_dir.as_deref())?;
+                if seed {
+                    modsync::p2p::cli_seed_derived(&archive_path, &entry, tracker, &proxy.into())
+                } else if json_array {
+                    println!("{}", serde_json::to_string_pretty(&vec![entry])?);
+                    Ok(())
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&entry)?);
+                    Ok(())
+                }
+            } else {
+                ensure!(
+                    url.len() == 1,
+                    "Supply a single --url when --archive is omitted"
+                );
+                let cancelled = modsync::p2p::stop_signal_flag()?;
+                let loopback_ca = extra_ca_file
+                    .as_deref()
+                    .map(modsync::download::LoopbackCa::from_pem_file)
+                    .transpose()?;
+                let request = modsync::download_orchestrator::LinkIdentityRequest {
+                    url: url.into_iter().next().unwrap(),
+                    filename,
+                    expected_sha256: sha256,
+                    work_dir: source_dir,
+                    settings_dir,
+                    archive: archive_options,
+                    nexus_api_key: nexus_mods_api_key,
+                    nexus_api_base,
+                    deadlystream_base,
+                    mega_api_base,
+                };
+                let batch = modsync::download_orchestrator::derive_from_download_link_with_paths(
+                    &request,
+                    loopback_ca.as_ref(),
+                    &cancelled,
+                )?;
+                if seed {
+                    modsync::p2p::cli_seed_derived_batch(&batch.items, tracker, &proxy.into())
+                } else {
+                    let entries: Vec<_> = batch.items.into_iter().map(|(e, _)| e).collect();
+                    if json_array || entries.len() > 1 {
+                        println!("{}", serde_json::to_string_pretty(&entries)?);
+                    } else {
+                        println!("{}", serde_json::to_string_pretty(&entries[0])?);
+                    }
+                    Ok(())
+                }
+            }
+        }
+        Some(Action::TorrentSeedCatalog {
+            objects_dir,
+            catalog,
+            listen_port,
+            upload_kibps,
+            concurrent_init,
+            tracker,
+        }) => modsync::p2p::cli_seed_catalog(
+            &objects_dir,
+            catalog.as_deref(),
+            listen_port,
+            upload_kibps,
+            concurrent_init,
+            tracker,
         ),
         Some(Action::TorrentInspect {
             archive,
@@ -3132,6 +3498,52 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                     .iter()
                     .all(|item| item.status == modsync::download_queue::Status::Completed),
                 "One or more downloads failed"
+            );
+            Ok(())
+        }
+        Some(Action::PhasePlan { input }) => {
+            use modsync::phase::{Phase, component_phase};
+            let mut guide = load_validation_guide(&input, true)?;
+            guide.ordering.widescreen_last = true;
+            let ordered = guide.ordered()?;
+            let execution_order: Vec<_> = ordered
+                .iter()
+                .map(|component| component.guid.as_str())
+                .collect();
+            let base: Vec<_> = ordered
+                .iter()
+                .filter(|component| component_phase(component) == Phase::Base)
+                .map(|component| component.guid.as_str())
+                .collect();
+            let remaining: Vec<_> = ordered
+                .iter()
+                .filter(|component| component_phase(component) == Phase::Remaining)
+                .map(|component| component.guid.as_str())
+                .collect();
+            ensure!(
+                execution_order
+                    .iter()
+                    .copied()
+                    .eq(base.iter().chain(&remaining).copied()),
+                "Selected execution order cannot be represented by Base then Remaining phases"
+            );
+            let base_all: Vec<_> = guide
+                .components
+                .iter()
+                .filter(|component| component_phase(component) == Phase::Base)
+                .map(|component| component.guid.as_str())
+                .collect();
+            let remaining_all: Vec<_> = guide
+                .components
+                .iter()
+                .filter(|component| component_phase(component) == Phase::Remaining)
+                .map(|component| component.guid.as_str())
+                .collect();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({"schema_version":1,
+                "execution_order":execution_order,"base":base,"remaining":remaining,
+                "base_all":base_all,"remaining_all":remaining_all,"installed":false}))?
             );
             Ok(())
         }
@@ -3250,10 +3662,19 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             }
             Ok(())
         }
-        Some(action @ (Action::Install(_) | Action::Validate(_) | Action::Conflicts(_))) => {
+        Some(
+            action @ (Action::Install(_)
+            | Action::Validate(_)
+            | Action::Predict(_)
+            | Action::Conflicts(_)),
+        ) => {
+            let predict = matches!(action, Action::Predict(_));
             let install = matches!(action, Action::Install(_));
             let conflicts = matches!(action, Action::Conflicts(_));
-            let (Action::Install(args) | Action::Validate(args) | Action::Conflicts(args)) = action
+            let (Action::Install(args)
+            | Action::Validate(args)
+            | Action::Predict(args)
+            | Action::Conflicts(args)) = action
             else {
                 unreachable!()
             };
@@ -3273,6 +3694,19 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
             let mut validation_emitted = false;
             let dispatch_cancelled = modsync::p2p::stop_signal_flag()?;
             let dispatch = (|| -> Result<()> {
+                ensure!(
+                    !predict
+                        || !(args.download
+                            || pipeline_mode
+                            || args.managed
+                            || component_checkpoints
+                            || args.phase != PhaseArg::All),
+                    "Prediction requires an all-phase read-only run without acquisition, managed deployment, checkpoints or validation reports"
+                );
+                ensure!(
+                    args.filesystem_trace.is_none() || install || predict,
+                    "--filesystem-trace requires predict or install"
+                );
                 let refused = [
                     (args.skip_validation, "--skip-validation"),
                     (
@@ -3332,6 +3766,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                     ensure!(input.is_file(), "Input file not found: {}", input.display());
                 }
                 let basic_validation = !install
+                    && !predict
                     && !conflicts
                     && args.phase == PhaseArg::All
                     && !args.full
@@ -3464,6 +3899,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                     } else {
                         let mut settings = Settings::new(&paths.source, &paths.game)?;
                         settings.cancelled = dispatch_cancelled.clone();
+                        settings.execute_runner = args.execute_runner.build()?;
                         settings.archive.scratch_dir = args.scratch_dir.clone();
                         settings.archive.max_expanded_bytes = args.max_expanded_bytes;
                         Some(Engine::new_with_case_insensitive_pathing(
@@ -3554,7 +3990,17 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                     &settings.cancelled,
                 )?;
                 let mut guide = prepared.guide;
+                settings.provided_installer = args.provided.resolve(args.allow_processes)?;
+                ensure!(
+                    settings.provided_installer.is_none() || component_checkpoints,
+                    "Supplied installer execution requires --component-checkpoints"
+                );
+                ensure!(
+                    install || settings.provided_installer.is_none(),
+                    "Supplied installer configuration requires install"
+                );
                 settings.allow_processes = args.allow_processes;
+                settings.execute_runner = args.execute_runner.build()?;
                 settings.patcher = args.patcher.or_else(|| {
                     patcher_preferences
                         .filter(|preferences| preferences.engine == patcher_engine)
@@ -3625,7 +4071,8 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                         return present_validation_report(&report, args.errors_only, report_mode);
                     }
                 }
-                .with_component_checkpoints(component_checkpoints);
+                .with_component_checkpoints(component_checkpoints)
+                .with_checkpoint_history_forbidden(args.no_checkpoint);
                 if args.managed {
                     let deployment = modsync::deployment::Service::resolve_readonly(
                         &paths.game,
@@ -3673,7 +4120,24 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                         println!("{} / {}: {}", event.component, event.step, event.message);
                     }
                 };
-                if conflicts {
+                if let Some(directory) = args.filesystem_trace {
+                    engine = engine.with_filesystem_trace(&directory)?;
+                }
+                if predict {
+                    ensure!(
+                        guide
+                            .components
+                            .iter()
+                            .filter(|component| component.is_selected)
+                            .all(|component| !component.instructions.is_empty()),
+                        "Selected components need executable instructions before installation prediction"
+                    );
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&engine.predict(&guide)?)?
+                    );
+                    Ok(())
+                } else if conflicts {
                     let report = if args.phase == PhaseArg::Remaining {
                         engine.analyze_conflicts_remaining(&guide, &prepared.completed)?
                     } else {
@@ -3704,7 +4168,7 @@ fn dispatch(command: Option<Action>, case_insensitive_pathing: bool) -> Result<(
                     } else {
                         engine.install_observed_report(&guide, emit, progress)?
                     };
-                    if args.managed || component_checkpoints {
+                    if report.managed.is_some() || report.checkpoint.is_some() {
                         if args.json || args.install_progress_json {
                             println!(
                                 "{}",
@@ -3797,8 +4261,14 @@ struct GuiProbe {
 
 #[derive(Default)]
 struct GuiInvocation {
+    stream_output: bool,
+    component_checkpoints: bool,
+    direct_markdown: bool,
+    patcher_override: Option<(PatcherEngine, Option<PathBuf>)>,
+    execute_runner: Option<modsync::engine::ProvidedInstallerRunner>,
     probe: GuiProbe,
     easy_session: Option<PathBuf>,
+    automation_socket: Option<PathBuf>,
 }
 
 fn gui(
@@ -3811,8 +4281,14 @@ fn gui(
     invocation: GuiInvocation,
 ) -> Result<()> {
     let GuiInvocation {
+        stream_output,
+        component_checkpoints,
+        direct_markdown,
+        patcher_override,
+        execute_runner,
         probe,
         easy_session,
+        automation_socket,
     } = invocation;
     #[cfg(feature = "desktop")]
     {
@@ -3832,8 +4308,14 @@ fn gui(
             protocol,
             allow_multiple_instances,
             ui::LaunchContext {
+                stream_output,
+                component_checkpoints,
+                direct_markdown,
+                patcher_override,
+                execute_runner,
                 probe,
                 easy_session,
+                automation_socket,
             },
         )
     }
@@ -3846,10 +4328,16 @@ fn gui(
             settings_dir,
             protocol,
             allow_multiple_instances,
+            stream_output,
+            component_checkpoints,
+            direct_markdown,
+            patcher_override,
+            execute_runner,
             probe.nexus_mods_api_key,
             probe.nexus_api_base,
             probe.extra_ca_file,
             easy_session,
+            automation_socket,
         );
         anyhow::bail!(
             "Desktop support is disabled. Build with the default features, or use --help for CLI commands."

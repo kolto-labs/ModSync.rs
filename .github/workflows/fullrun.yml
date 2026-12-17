@@ -1,0 +1,862 @@
+# Branch pushes run quick checks. Same-repository PRs run the original templates.
+# Retail-guide installations run only by manual dispatch.
+# Eligible independent jobs continue after failure; result reconciles all required lane states.
+name: Engine full-run CI
+on:
+  push:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Pipeline scope
+        type: choice
+        options: [template, full, check, install]
+        default: template
+      install_profile:
+        description: Retail guide installation coverage
+        type: choice
+        options: [minimal, full, exhaustive]
+        default: full
+      counterpart_sha:
+        description: Exact mod-builds guide commit; empty uses the reviewed .github/fullrun.json pin
+        type: string
+        default: ''
+      game:
+        type: choice
+        description: Requested game coverage
+        options: [both, k1, k2]
+        default: both
+      mode:
+        type: choice
+        description: Rust application route for retail guide installs
+        options: [cli, gui, both]
+        default: cli
+env:
+  FULLRUN_DEFAULTS: >-
+    {"push":"quick","pull_request":"full","workflow_dispatch":"full",
+     "release_candidate":"exhaustive","release_target_branches":[],
+     "release_branch_prefixes":["release/","release-please--"],"release_labels":["release","release-candidate"]}
+permissions: {contents: read, actions: read}
+concurrency:
+  group: fullrun-${{ github.event_name == 'push' && 'quick' || github.event_name == 'pull_request' && 'pr' || inputs.operation || 'template' }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  template_install:
+    name: template-${{ matrix.game }}-${{ matrix.mode }}-${{ matrix.patcher }}
+    needs: plan
+    if: needs.plan.outputs.operation == 'template'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.plan.outputs.games) }}
+        patcher: [ody-patcher, holo-patcher]
+        mode: [cli, gui]
+    env:
+      GAME: ${{ matrix.game }}
+      MODE: ${{ matrix.mode }}
+      PATCHER_ENGINE: ${{ matrix.patcher }}
+      KQ_REV: 985b7272c322e89f90f5791c61069ef7fe7ddc1f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: fullrun-template-${{ matrix.mode }}
+      - name: Install the pinned Odyssey template generator
+        run: |
+          cargo install --git https://github.com/kolto-labs/kotor-mcp \
+            --rev "$KQ_REV" --locked --root "$RUNNER_TEMP/kq" kq-cli
+          "$RUNNER_TEMP/kq/bin/kq" init-game --help
+      - name: Prepare the native desktop environment
+        if: matrix.mode == 'gui'
+        run: |
+          apt_opts=(-o Acquire::Retries=3
+                    -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+                    -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install --no-install-recommends -y \
+            xvfb xauth tesseract-ocr libgl1-mesa-dri libxkbcommon-x11-0
+      - name: Build production ModSync
+        run: |
+          features=()
+          if [[ "$MODE" == cli ]]; then features+=(--no-default-features); fi
+          cargo build --locked --lib --bin modsync "${features[@]}"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        if: matrix.patcher == 'holo-patcher'
+        with: {python-version: '3.12'}
+      - name: Prepare the pinned HoloPatcher backend
+        if: matrix.patcher == 'holo-patcher'
+        run: |
+          python3 -m pip install --disable-pip-version-check --no-cache-dir -q \
+            loggerplus==0.1.3 ply==3.11 charset-normalizer==3.5.2 defusedxml==0.7.1
+          python3 tools/modsync-ci/bootstrap_holopatcher.py \
+            --directory "$RUNNER_TEMP/holopatcher-resources" \
+            --logs "$RUNNER_TEMP/holopatcher-bootstrap"
+      - name: Install and verify the original guide
+        shell: bash
+        run: |
+          set -euo pipefail
+          backend=()
+          if [[ "$PATCHER_ENGINE" == holo-patcher ]]; then
+            backend+=(--patcher "$RUNNER_TEMP/holopatcher-resources")
+          fi
+          python3 tools/modsync-ci/template_install.py \
+            --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
+            --game "$GAME" --mode "$MODE" --patcher-engine "$PATCHER_ENGINE" \
+            --work-dir "$RUNNER_TEMP/template-install" "${backend[@]}"
+      - name: Retain the original guide receipt
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: template-${{ matrix.game }}-${{ matrix.mode }}-${{ matrix.patcher }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/template-install/receipt.json
+          retention-days: 14
+          if-no-files-found: error
+
+  template_comparison:
+    name: Compare original guide outputs
+    needs: template_install
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      GAME: ${{ inputs.game || 'both' }}
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          pattern: template-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/template-receipts
+      - name: Compare CLI and desktop outputs across patcher backends
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path(os.environ["RUNNER_TEMP"]) / "template-receipts"
+          lanes = {
+              (mode, backend)
+              for mode in ("cli", "gui")
+              for backend in ("ody-patcher", "holo-patcher")
+          }
+          both = ("k1", "k2")
+          selected = os.environ["GAME"]
+          games = both if selected == "both" else (selected,)
+          expected = {(game, mode, backend) for game in games for mode, backend in lanes}
+          receipts = {}
+          for path in sorted(root.glob("*/receipt.json")):
+              receipt = json.loads(path.read_text())
+              key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
+                      or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
+                  raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
+              receipts[key] = receipt
+          if receipts.keys() != expected:
+              raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
+          for game in games:
+              for field in ("guide_sha256", "archive_sha256", "baseline_manifest_sha256",
+                            "installed_comparison_sha256"):
+                  values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
+                  if len(values) != 1:
+                      raise SystemExit(f"{game}: {field} differs between template lanes")
+              print(f"{game}: original baseline and installed file trees agree after omitting MOD build dates")
+          PY
+
+  plan:
+    name: ${{ github.event_name == 'push' && 'Quick branch checks' || 'Plan requested coverage' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      owner_repository: ${{ steps.request.outputs.owner_repository }}
+      owner_sha: ${{ steps.request.outputs.owner_sha }}
+      engine_repository: ${{ steps.request.outputs.engine_repository }}
+      engine_sha: ${{ steps.request.outputs.engine_sha }}
+      guide_repository: ${{ steps.request.outputs.guide_repository }}
+      guide_sha: ${{ steps.request.outputs.guide_sha }}
+      operation: ${{ steps.request.outputs.operation }}
+      games: ${{ steps.request.outputs.games }}
+      modes: ${{ steps.request.outputs.modes }}
+      plan_id: ${{ steps.request.outputs.plan_id }}
+      install_profile: ${{ steps.request.outputs.install_profile }}
+      release_candidate: ${{ steps.request.outputs.release_candidate }}
+      install_runs_on: ${{ steps.runner_route.outputs.install_runs_on }}
+      use_local_base_game: ${{ steps.runner_route.outputs.use_local_base_game }}
+    steps:
+      - name: Checkout owned CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Freeze repository-specific source and guide identities
+        id: request
+        env:
+          REQUEST_OPERATION: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'check' || inputs.operation || '' }}
+          REQUEST_INSTALL_PROFILE: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && 'quick' || inputs.install_profile || '' }}
+          REQUEST_COUNTERPART_SHA: ${{ inputs.counterpart_sha }}
+          REQUEST_GAME: ${{ inputs.game || 'both' }}
+          REQUEST_MODE: ${{ inputs.mode || 'cli' }}
+        run: python tools/modsync-ci/fullrun_contract.py plan --output "$RUNNER_TEMP/fullrun-plan.json"
+      - name: Select execution runner (self-hosted if configured, else GitHub-hosted)
+        id: runner_route
+        if: steps.request.outputs.operation == 'full' || steps.request.outputs.operation == 'install'
+        env:
+          SELF_HOSTED_LABELS: ${{ vars.FULLRUN_SELF_HOSTED_LABELS }}
+        run: |
+          python - <<'PYROUTE'
+          import json, os
+          raw = os.environ.get("SELF_HOSTED_LABELS", "").strip()
+          labels = None
+          if raw:
+              parsed = json.loads(raw)
+              if isinstance(parsed, list) and parsed and all(isinstance(x, str) and x.strip() for x in parsed):
+                  labels = [x.strip() for x in parsed]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              if labels:
+                  fh.write(f"install_runs_on={json.dumps(labels)}\n")
+                  fh.write("use_local_base_game=true\n")
+              else:
+                  fh.write('install_runs_on=["ubuntu-24.04"]\n')
+                  fh.write("use_local_base_game=false\n")
+          PYROUTE
+      - name: Quick syntax and configuration checks
+        if: steps.request.outputs.install_profile == 'quick'
+        run: |
+          python - <<'PYQUICK'
+          import ast,json
+          from pathlib import Path
+          for path in Path('tools/modsync-ci').rglob('*.py'):
+              ast.parse(path.read_bytes(),filename=str(path))
+          for path in (Path('.github/fullrun.json'),Path('tools/modsync-ci/install_profiles.json')):
+              json.loads(path.read_text())
+          PYQUICK
+      - name: Quick workflow validation
+        if: steps.request.outputs.install_profile == 'quick'
+        run: python3 tools/modsync-ci/ci_actionlint.py
+      - name: Retain public plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fullrun-plan-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fullrun-plan.json
+          retention-days: 14
+          if-no-files-found: error
+
+  toolkit:
+    name: Tooling contracts
+    needs: plan
+    if: needs.plan.outputs.install_profile != 'quick' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions: {contents: read}
+    steps:
+      - name: Checkout owned CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Install pinned Python test dependencies
+        run: python -m pip install --disable-pip-version-check --no-cache-dir -q pykotor==2.3.12 PyYAML==6.0.2
+      - name: Verify repository-owned Python tooling and workflow contracts
+        run: python -m unittest discover -s tools/modsync-ci -p 'test_*.py'
+      - name: Validate workflow syntax and expressions
+        if: ${{ success() || failure() }}
+        run: python3 tools/modsync-ci/ci_actionlint.py
+
+  lint:
+    name: Rust lint and build gates
+    needs: plan
+    if: needs.plan.outputs.install_profile != 'quick' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: fullrun-lint
+      - name: Install system and MinGW packages
+        run: |
+          sudo sed -i 's|http://[a-z0-9.-]*ec2\.archive\.ubuntu\.com|http://archive.ubuntu.com|g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends pkg-config libssl-dev \
+            libwayland-dev libxkbcommon-dev libx11-dev libxi-dev libxrandr-dev \
+            libxcursor-dev libgl1-mesa-dev gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64
+      - run: cargo fmt --all -- --check
+      - run: cargo build --locked --no-default-features --lib --bin modsync
+      - name: Preinstall validator rejects impossible instructions
+        run: python3 tools/modsync-ci/validator_gate.py --binary target/debug/modsync
+      - name: Shared-source cross-guide resolution gate
+        run: python3 tools/modsync-ci/shared_source_gate.py --binary target/debug/modsync
+      - run: cargo clippy --locked --no-default-features --lib --bin modsync -- -D warnings
+      - run: cargo clippy --locked --lib --bin modsync -- -D warnings
+      - name: Windows cross-check headers
+        run: |
+          dir="$RUNNER_TEMP/wininc"
+          mkdir -p "$dir"
+          for header in PowrProf Wbemidl; do
+            echo "#include <$(echo "$header" | tr '[:upper:]' '[:lower:]').h>" > "$dir/$header.h"
+          done
+          echo "CXXFLAGS_x86_64_pc_windows_gnu=-I$dir" >> "$GITHUB_ENV"
+      - run: cargo clippy --locked --no-default-features --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
+      - run: cargo clippy --locked --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
+
+  production:
+    needs: plan
+    if: ${{ needs.plan.outputs.install_profile != 'quick' && (needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install') }}
+    uses: ./.github/workflows/production-build.yml
+    with:
+      feature_sha: ${{ needs.plan.outputs.engine_sha }}
+      modes: ${{ needs.plan.outputs.modes }}
+    secrets:
+      ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+
+  acquire:
+    name: acquire-${{ matrix.game }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.plan.outputs.games) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      GAME: ${{ matrix.game }}
+      MODES: ${{ join(fromJSON(needs.plan.outputs.modes), ',') }}
+      PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+      INSTALL_PROFILE: ${{ needs.plan.outputs.install_profile }}
+    steps:
+      - name: Checkout owned CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check install-stage credentials before materialization
+        id: admission
+        env:
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+          DIAGNOSTICS_ENCRYPTION_KEY: ${{ secrets.DIAGNOSTICS_ENCRYPTION_KEY }}
+          DIAGNOSTICS_ENCRYPTION_RECIPIENT: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+        run: python tools/modsync-ci/fullrun_contract.py check-credentials --stage install
+      - name: Checkout admitted guides
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ needs.plan.outputs.guide_repository }}
+          ref: ${{ needs.plan.outputs.guide_sha }}
+          path: guide-input
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Verify actual engine and guide identities
+        env:
+          ENGINE_SHA: ${{ needs.plan.outputs.engine_sha }}
+          GUIDE_SHA: ${{ needs.plan.outputs.guide_sha }}
+          ARTSTORE_REPOSITORY: ${{ github.repository }}
+        run: |
+          python tools/modsync-ci/fullrun_stage.py identity --engine . --guides guide-input \
+            --engine-sha "$ENGINE_SHA" --guide-sha "$GUIDE_SHA" --output "$RUNNER_TEMP/acquire-evidence/identity.json"
+      - name: Reserve space on the disposable hosted runner
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h "$RUNNER_TEMP"
+          echo "FULLRUN_STORAGE_ROOT=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Prepare minimal acquisition runtime
+        shell: bash
+        env:
+          DIAGNOSTICS_ENCRYPTION_RECIPIENT: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+        run: |
+          packages=(age zstd 7zip 7zip-rar unrar megatools libarchive-tools pkg-config libssl-dev openssl)
+          if [[ "$INSTALL_PROFILE" == full || "$INSTALL_PROFILE" == exhaustive ]]; then packages+=(btrfs-progs); fi
+          if [[ ",$MODES," != *,cli,* ]]; then
+            packages+=(libxkbcommon-x11-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libwayland-dev)
+          fi
+          warp_repo=0
+          if curl -fsSL --max-time 20 https://pkg.cloudflareclient.com/pubkey.gpg \
+              | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg 2>/dev/null; then
+            echo "deb [arch=amd64 signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ noble main" \
+              | sudo tee /etc/apt/sources.list.d/cloudflare-client.list >/dev/null
+            warp_repo=1
+          fi
+          sudo sed -i 's|http://[a-z0-9.-]*ec2\.archive\.ubuntu\.com|http://archive.ubuntu.com|g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          if [[ "$warp_repo" -eq 1 ]]; then
+            if sudo apt-get "${apt_opts[@]}" update -qq && apt-cache show cloudflare-warp >/dev/null 2>&1; then
+              packages+=(cloudflare-warp)
+            else
+              sudo rm -f /etc/apt/sources.list.d/cloudflare-client.list
+              sudo apt-get "${apt_opts[@]}" update -qq
+              warp_repo=0
+            fi
+          else
+            sudo apt-get "${apt_opts[@]}" update -qq
+          fi
+          if ! sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends "${packages[@]}"; then
+            if [[ "$warp_repo" -eq 1 ]]; then
+              sudo rm -f /etc/apt/sources.list.d/cloudflare-client.list
+              filtered=()
+              for pkg in "${packages[@]}"; do
+                [[ "$pkg" == cloudflare-warp ]] || filtered+=("$pkg")
+              done
+              sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends "${filtered[@]}"
+            else
+              exit 1
+            fi
+          fi
+          sudo apt-get clean
+          if [[ -n "$DIAGNOSTICS_ENCRYPTION_RECIPIENT" ]]; then
+            age --encrypt --recipient "$DIAGNOSTICS_ENCRYPTION_RECIPIENT" </dev/null >/dev/null
+          fi
+      - name: Prepare private copy-on-write storage for full and exhaustive profiles
+        id: storage
+        if: needs.plan.outputs.install_profile == 'full' || needs.plan.outputs.install_profile == 'exhaustive'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          available=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -n 1)
+          capacity=$((available - 6 * 1024 * 1024 * 1024))
+          if (( capacity < 40 * 1024 * 1024 * 1024 )); then
+            echo '::error::Exhaustive installation needs at least 40 GiB after reserving 6 GiB for the host.'
+            exit 1
+          fi
+          image=$(mktemp "$RUNNER_TEMP/fullrun-storage.XXXXXX.img")
+          storage_root=$(mktemp -d "$RUNNER_TEMP/fullrun-storage.XXXXXX")
+          truncate --size "$capacity" "$image"
+          mkfs.btrfs -q -f "$image"
+          sudo mount -o loop,compress=zstd:1 "$image" "$storage_root"
+          sudo chown "$(id -u):$(id -g)" "$storage_root"
+          chmod 700 "$storage_root"
+          mkdir "$storage_root/scratch"
+          echo "FULLRUN_STORAGE_ROOT=$storage_root" >> "$GITHUB_ENV"
+          echo "TMPDIR=$storage_root/scratch" >> "$GITHUB_ENV"
+          echo "root=$storage_root" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          df -h "$storage_root"
+      - name: Enable network tunnel
+        shell: bash
+        run: |
+          set +e
+          if command -v warp-cli >/dev/null 2>&1; then
+            sudo systemctl start warp-svc || true
+            sleep 2
+            warp-cli --accept-tos registration new >/dev/null 2>&1 || true
+            warp-cli --accept-tos mode warp >/dev/null 2>&1 || true
+            warp-cli --accept-tos connect >/dev/null 2>&1 || true
+            connected=0
+            for _ in $(seq 1 10); do
+              if curl -fsS --max-time 5 https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^warp=on$'; then
+                connected=1
+                break
+              fi
+              sleep 2
+            done
+            if [[ "$connected" -eq 1 ]] && curl -fsS --max-time 10 https://api.github.com/zen >/dev/null 2>&1; then
+              echo "warp=on"
+            else
+              warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+              echo "warp=off"
+            fi
+          fi
+          exit 0
+      - name: Acquire and seal game archives
+        id: acquisition
+        env:
+          ARTSTORE_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+        run: |
+          acquire_mode=gui
+          if [[ ",$MODES," == *,cli,* ]]; then
+            acquire_mode=cli
+          fi
+          python tools/modsync-ci/fullrun_stage.py acquire --engine . --guides guide-input \
+            --game "$GAME" --mode "$acquire_mode" \
+            --work-dir "$FULLRUN_STORAGE_ROOT/acquire-work" \
+            --output "$RUNNER_TEMP/acquire-evidence" \
+            --bundle-out "$FULLRUN_STORAGE_ROOT/acquired-bundle.seal" \
+            --install-profile "$INSTALL_PROFILE"
+      - name: Disable network tunnel
+        if: always()
+        shell: bash
+        run: |
+          if command -v warp-cli >/dev/null 2>&1; then
+            warp-cli --accept-tos disconnect >/dev/null 2>&1 || true
+          fi
+      - name: Upload acquired input bundle
+        if: steps.acquisition.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}
+          overwrite: true
+          path: ${{ env.FULLRUN_STORAGE_ROOT }}/acquired-bundle.seal
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Acquire base game via SteamCMD
+        id: base_game
+        if: steps.acquisition.outcome == 'success' && needs.plan.outputs.use_local_base_game != 'true'
+        timeout-minutes: 45
+        env:
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+          STEAM_USERNAME: ${{ secrets.STEAM_USERNAME }}
+          STEAM_PASSWORD: ${{ secrets.STEAM_PASSWORD }}
+          STEAM_CONFIG_VDF: ${{ secrets.STEAM_CONFIG_VDF }}
+          STEAM_RECOVERY_CODE: ${{ secrets.STEAM_RECOVERY_CODE }}
+          STEAM_GUARD_CODES: ${{ secrets.STEAM_GUARD_CODES }}
+        run: |
+          set -euo pipefail
+          rm -f "$FULLRUN_STORAGE_ROOT/acquired-bundle.seal"
+          sudo apt-get install -y -qq lib32gcc-s1 >/dev/null
+          python tools/modsync-ci/steam_game.py acquire --game "$GAME" \
+            --game-dir "$FULLRUN_STORAGE_ROOT/base-game" \
+            --stagger-seconds "${{ matrix.game == 'k2' && '15' || '0' }}"
+          python tools/modsync-ci/seal.py seal \
+            --source "$FULLRUN_STORAGE_ROOT/base-game" \
+            --destination "$FULLRUN_STORAGE_ROOT/base-game.seal"
+          rm -rf "$FULLRUN_STORAGE_ROOT/base-game"
+      - name: Upload base game bundle
+        if: steps.base_game.outcome == 'success' && needs.plan.outputs.use_local_base_game != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: base-game-${{ matrix.game }}-${{ github.run_id }}
+          overwrite: true
+          path: ${{ env.FULLRUN_STORAGE_ROOT }}/base-game.seal
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - name: Retain encrypted acquire evidence
+        if: ${{ (success() || failure()) && steps.admission.outcome == 'success' }}
+        uses: ./.github/actions/retain-fullrun-evidence
+        with:
+          source: ${{ runner.temp }}/acquire-evidence
+          name: fullrun-acquire-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}
+          encryption-key: ${{ !vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT && !secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT && secrets.DIAGNOSTICS_ENCRYPTION_KEY || '' }}
+          encryption-recipient: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+      - name: Release disposable exhaustive storage
+        if: ${{ always() && steps.storage.outcome == 'success' }}
+        env:
+          STORAGE_ROOT: ${{ steps.storage.outputs.root }}
+          STORAGE_IMAGE: ${{ steps.storage.outputs.image }}
+        run: |
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "FULLRUN_STORAGE_ROOT=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          sudo umount -- "$STORAGE_ROOT"
+          rm -- "$STORAGE_IMAGE"
+          rmdir -- "$STORAGE_ROOT"
+
+  install:
+    name: install-${{ matrix.game }}-${{ matrix.mode }}-${{ matrix.patcher_backend }}
+    needs: [plan, production, acquire]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.production.result == 'success' && needs.acquire.result == 'success' && (needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.plan.outputs.games) }}
+        mode: ${{ fromJSON(needs.plan.outputs.modes) }}
+        patcher_backend: [ody-patcher, holo-patcher, mod-packaged]
+    runs-on: ${{ fromJSON(needs.plan.outputs.install_runs_on) }}
+    timeout-minutes: 240
+    env:
+      GAME: ${{ matrix.game }}
+      MODE: ${{ matrix.mode }}
+      PATCHER_ENGINE: ${{ matrix.patcher_backend }}
+      PLAN_ID: ${{ needs.plan.outputs.plan_id }}
+      INSTALL_PROFILE: ${{ needs.plan.outputs.install_profile }}
+      RUSTUP_TOOLCHAIN: 1.95.0
+    steps:
+      - name: Checkout owned CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check install-stage credentials before materialization
+        id: admission
+        env:
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+          DIAGNOSTICS_ENCRYPTION_KEY: ${{ secrets.DIAGNOSTICS_ENCRYPTION_KEY }}
+          DIAGNOSTICS_ENCRYPTION_RECIPIENT: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+        run: python tools/modsync-ci/fullrun_contract.py check-credentials --stage install
+      - name: Checkout admitted guides
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ needs.plan.outputs.guide_repository }}
+          ref: ${{ needs.plan.outputs.guide_sha }}
+          path: guide-input
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Verify actual engine and guide identities
+        env:
+          ENGINE_SHA: ${{ needs.plan.outputs.engine_sha }}
+          GUIDE_SHA: ${{ needs.plan.outputs.guide_sha }}
+          ARTSTORE_REPOSITORY: ${{ github.repository }}
+        run: |
+          python tools/modsync-ci/fullrun_stage.py identity --engine . --guides guide-input \
+            --engine-sha "$ENGINE_SHA" --guide-sha "$GUIDE_SHA" --output "$RUNNER_TEMP/lane-evidence/identity.json"
+      - name: Reserve space on the disposable hosted runner
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/share/powershell
+          df -h "$RUNNER_TEMP"
+          echo "FULLRUN_STORAGE_ROOT=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Prepare native production runtime
+        shell: bash
+        env:
+          DIAGNOSTICS_ENCRYPTION_RECIPIENT: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+        run: |
+          packages=(age zstd 7zip 7zip-rar unrar megatools libarchive-tools pkg-config libssl-dev)
+          if [[ "$INSTALL_PROFILE" == full || "$INSTALL_PROFILE" == exhaustive ]]; then packages+=(btrfs-progs); fi
+          if [[ "$GAME" == k2 || "$PATCHER_ENGINE" != ody-patcher ]]; then
+            sudo dpkg --add-architecture i386
+            packages+=(wine wine64 wine32:i386 xvfb xauth)
+          fi
+          if [[ "$PATCHER_ENGINE" == mod-packaged ]]; then
+            packages+=(xdotool tesseract-ocr scrot gcc-mingw-w64-i686)
+          fi
+          if [[ "$MODE" == gui ]]; then
+            packages+=(xvfb xauth python3-tk tesseract-ocr libxkbcommon-x11-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev libwayland-dev scrot)
+          fi
+          sudo sed -i 's|http://[a-z0-9.-]*ec2\.archive\.ubuntu\.com|http://archive.ubuntu.com|g' /etc/apt/apt-mirrors.txt /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null || true
+          apt_opts=(-o Acquire::Retries=3 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+          sudo apt-get "${apt_opts[@]}" update -qq
+          sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends "${packages[@]}"
+          sudo apt-get clean
+          if [[ -n "$DIAGNOSTICS_ENCRYPTION_RECIPIENT" ]]; then
+            age --encrypt --recipient "$DIAGNOSTICS_ENCRYPTION_RECIPIENT" </dev/null >/dev/null
+          fi
+          python -m pip install --disable-pip-version-check --no-cache-dir -q pykotor==2.3.12 gdown==5.2.0
+          if [[ "$PATCHER_ENGINE" == holo-patcher ]]; then
+            python -m pip install --disable-pip-version-check --no-cache-dir -q loggerplus==0.1.3 ply==3.11 charset-normalizer==3.5.2 defusedxml==0.7.1
+            python tools/modsync-ci/bootstrap_holopatcher.py --directory "$RUNNER_TEMP/holopatcher-resources" \
+              --logs "$RUNNER_TEMP/lane-evidence/holopatcher-bootstrap"
+          fi
+          if [[ "$PATCHER_ENGINE" == mod-packaged ]]; then
+            python -m pip install --disable-pip-version-check --no-cache-dir -q pytesseract==0.3.13 Pillow==11.3.0
+          fi
+          python tools/modsync-ci/bootstrap_rclone.py --directory "$RUNNER_TEMP/rclone"
+          echo "$RUNNER_TEMP/rclone" >> "$GITHUB_PATH"
+      - name: Install native GUI input libraries
+        if: ${{ matrix.mode == 'gui' }}
+        run: |
+          python -m pip install --disable-pip-version-check --no-cache-dir -q PyAutoGUI==0.9.54 pytesseract==0.3.13 Pillow==11.3.0
+          python -c 'import tkinter'
+      - name: Prepare private copy-on-write storage for full and exhaustive installs
+        id: storage
+        if: needs.plan.outputs.install_profile == 'full' || needs.plan.outputs.install_profile == 'exhaustive'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          available=$(df -B1 --output=avail "$RUNNER_TEMP" | tail -n 1)
+          capacity=$((available - 6 * 1024 * 1024 * 1024))
+          if (( capacity < 40 * 1024 * 1024 * 1024 )); then
+            echo '::error::Exhaustive installation needs at least 40 GiB after reserving 6 GiB for the host.'
+            exit 1
+          fi
+          image=$(mktemp "$RUNNER_TEMP/fullrun-storage.XXXXXX.img")
+          storage_root=$(mktemp -d "$RUNNER_TEMP/fullrun-storage.XXXXXX")
+          truncate --size "$capacity" "$image"
+          mkfs.btrfs -q -f "$image"
+          sudo mount -o loop,compress=zstd:1 "$image" "$storage_root"
+          sudo chown "$(id -u):$(id -g)" "$storage_root"
+          chmod 700 "$storage_root"
+          mkdir "$storage_root/scratch"
+          echo "FULLRUN_STORAGE_ROOT=$storage_root" >> "$GITHUB_ENV"
+          echo "TMPDIR=$storage_root/scratch" >> "$GITHUB_ENV"
+          echo "root=$storage_root" >> "$GITHUB_OUTPUT"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          df -h "$storage_root"
+      - name: Download acquired input bundle
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: acquired-inputs-${{ matrix.game }}-${{ github.run_id }}
+          path: ${{ env.FULLRUN_STORAGE_ROOT }}/acquired-input
+      - name: Download base game bundle
+        if: needs.plan.outputs.use_local_base_game != 'true'
+        uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          name: base-game-${{ matrix.game }}-${{ github.run_id }}
+          path: ${{ env.FULLRUN_STORAGE_ROOT }}/base-game-input
+      - name: Restore base game installation
+        id: seed
+        env:
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+          USE_LOCAL_BASE_GAME: ${{ needs.plan.outputs.use_local_base_game }}
+          LOCAL_BASE_GAME_ROOT: ${{ vars.FULLRUN_LOCAL_BASE_GAME_ROOT }}
+        run: |
+          set -euo pipefail
+          if [[ "$USE_LOCAL_BASE_GAME" == "true" ]]; then
+            base_root="${LOCAL_BASE_GAME_ROOT:-/srv/modsync-ci}"
+            clean_dir="$base_root/clean-$GAME"
+            test -f "$clean_dir/chitin.key"
+            mkdir -p "$FULLRUN_STORAGE_ROOT/game" "$FULLRUN_STORAGE_ROOT/game-upper" "$FULLRUN_STORAGE_ROOT/game-work"
+            if sudo -n mount -t overlay overlay \
+              -o "lowerdir=$clean_dir,upperdir=$FULLRUN_STORAGE_ROOT/game-upper,workdir=$FULLRUN_STORAGE_ROOT/game-work" \
+              "$FULLRUN_STORAGE_ROOT/game" 2>/dev/null; then
+              echo "overlay_mounted=true" >> "$GITHUB_OUTPUT"
+            else
+              rm -rf "$FULLRUN_STORAGE_ROOT/game-upper" "$FULLRUN_STORAGE_ROOT/game-work"
+              cp --reflink=auto -a "$clean_dir/." "$FULLRUN_STORAGE_ROOT/game/"
+              chmod -R u+w "$FULLRUN_STORAGE_ROOT/game"
+              echo "overlay_mounted=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            python tools/modsync-ci/seal.py unseal \
+              --source "$FULLRUN_STORAGE_ROOT/base-game-input/base-game.seal" \
+              --destination "$FULLRUN_STORAGE_ROOT/game"
+            rm -rf "$FULLRUN_STORAGE_ROOT/base-game-input"
+            echo "overlay_mounted=false" >> "$GITHUB_OUTPUT"
+          fi
+          test -f "$FULLRUN_STORAGE_ROOT/game/chitin.key"
+          python tools/modsync-ci/game_cache.py inventory --game "$GAME" --game-dir "$FULLRUN_STORAGE_ROOT/game" \
+            --label "$MODE" --require-modules
+          python tools/modsync-ci/game_cache.py normalize-case --game "$GAME" --game-dir "$FULLRUN_STORAGE_ROOT/game" --label "$MODE"
+      - name: Install the admitted full guide and require complete coverage
+        id: installation
+        env:
+          ARTSTORE_REPOSITORY: ${{ github.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+        run: |
+          backend_options=(--patcher-engine "$PATCHER_ENGINE")
+          if [[ "$PATCHER_ENGINE" == holo-patcher ]]; then
+            backend_options+=(--patcher "$RUNNER_TEMP/holopatcher-resources")
+          fi
+          python tools/modsync-ci/fullrun_stage.py install --engine . --guides guide-input \
+            --game "$GAME" --mode "$MODE" --game-dir "$FULLRUN_STORAGE_ROOT/game" \
+            --work-dir "$FULLRUN_STORAGE_ROOT/lane-work" --output "$RUNNER_TEMP/lane-evidence" \
+            --acquired-bundle "$FULLRUN_STORAGE_ROOT/acquired-input/acquired-bundle.seal" \
+            --consume-acquired-bundle \
+            --install-profile "$INSTALL_PROFILE" "${backend_options[@]}"
+      - name: Stage comparison manifests for the same-run comparison job
+        if: steps.installation.outcome == 'success'
+        env:
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+        run: |
+          umask 077
+          python tools/modsync-ci/patcher_comparison_artifacts.py stage \
+            --source "$RUNNER_TEMP/lane-evidence/patcher-comparison" --output-dir "$RUNNER_TEMP/comparison-transport"
+      - name: Upload comparison manifests for the same-run comparison job
+        if: steps.installation.outcome == 'success'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: comparison-${{ matrix.game }}-${{ matrix.patcher_backend }}-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/comparison-transport
+          retention-days: 7
+          if-no-files-found: error
+      - name: Retain encrypted lane evidence
+        if: ${{ (success() || failure()) && steps.admission.outcome == 'success' }}
+        uses: ./.github/actions/retain-fullrun-evidence
+        with:
+          source: ${{ runner.temp }}/lane-evidence
+          name: fullrun-${{ matrix.game }}-${{ matrix.patcher_backend }}-${{ matrix.mode }}-${{ github.run_id }}-${{ github.run_attempt }}
+          encryption-key: ${{ !vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT && !secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT && secrets.DIAGNOSTICS_ENCRYPTION_KEY || '' }}
+          encryption-recipient: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+      - name: Release local base game overlay
+        if: ${{ always() && steps.seed.outputs.overlay_mounted == 'true' }}
+        run: |
+          sudo -n umount -- "$FULLRUN_STORAGE_ROOT/game" || true
+          rm -rf "$FULLRUN_STORAGE_ROOT/game-upper" "$FULLRUN_STORAGE_ROOT/game-work"
+      - name: Release disposable exhaustive storage
+        if: ${{ always() && steps.storage.outcome == 'success' }}
+        env:
+          STORAGE_ROOT: ${{ steps.storage.outputs.root }}
+          STORAGE_IMAGE: ${{ steps.storage.outputs.image }}
+        run: |
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "FULLRUN_STORAGE_ROOT=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          sudo umount -- "$STORAGE_ROOT"
+          rm -- "$STORAGE_IMAGE"
+          rmdir -- "$STORAGE_ROOT"
+
+  comparison:
+    name: comparison-${{ matrix.game }}
+    needs: [plan, install]
+    if: ${{ !cancelled() && (needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        game: ${{ fromJSON(needs.plan.outputs.games) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout owned comparison implementation
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Reserve space for complete checkpoint manifests
+        run: |
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h "$RUNNER_TEMP"
+      - name: Verify same-run provenance and compare every component and final tree
+        env:
+          GAME: ${{ matrix.game }}
+          MODES: ${{ join(fromJSON(needs.plan.outputs.modes), ',') }}
+          GITHUB_TOKEN: ${{ github.token }}
+          ARTIFACT_SEAL_KEY: ${{ secrets.ARTIFACT_SEAL_KEY }}
+        run: |
+          umask 077
+          python tools/modsync-ci/patcher_comparison_artifacts.py --game "$GAME" --modes "$MODES" \
+            --work-dir "$RUNNER_TEMP/comparison-inputs" --output-dir "$RUNNER_TEMP/comparison-evidence"
+      - name: Retain complete encrypted file differences
+        if: ${{ success() || failure() }}
+        uses: ./.github/actions/retain-fullrun-evidence
+        with:
+          source: ${{ runner.temp }}/comparison-evidence
+          name: fullrun-comparison-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}
+          encryption-key: ${{ !vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT && !secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT && secrets.DIAGNOSTICS_ENCRYPTION_KEY || '' }}
+          encryption-recipient: ${{ vars.DIAGNOSTICS_ENCRYPTION_RECIPIENT || secrets.DIAGNOSTICS_ENCRYPTION_RECIPIENT }}
+
+  result:
+    name: ${{ github.event_name == 'pull_request' && 'PR installation gate' || github.event_name == 'push' && 'Branch installation result' || 'Manual requested-scope result' }}
+    needs: [plan, toolkit, lint, template_install, template_comparison, production, acquire, install, comparison]
+    if: >-
+      always() &&
+      (needs.plan.result != 'success' || needs.plan.outputs.install_profile != 'quick' ||
+       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Checkout owned CI
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Fail on every required missing, incomplete, cancelled or failed result
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          OPERATION: ${{ needs.plan.outputs.operation || 'check' }}
+          REQUIRE_PRODUCTION: ${{ needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install' }}
+          REQUIRE_ACQUIRE: ${{ needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install' }}
+          REQUIRE_COMPARISON: ${{ needs.plan.outputs.operation == 'full' || needs.plan.outputs.operation == 'install' }}
+          REQUIRE_LINT: ${{ needs.plan.outputs.install_profile != 'quick' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) }}
+        run: python tools/modsync-ci/fullrun_contract.py aggregate --operation "$OPERATION" --output "$RUNNER_TEMP/fullrun-result.json"
+      - name: Retain public requested-scope verdict
+        if: ${{ success() || failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fullrun-result-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fullrun-result.json
+          retention-days: 14
+          if-no-files-found: error

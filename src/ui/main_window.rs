@@ -275,7 +275,10 @@ impl App {
                             Output::Raw(guide.context("Load a guide first")?.render(&format)?)
                         }
                         Work::RawParse(text, format) => {
-                            ensure!(text.len() <= 8 * 1024 * 1024, "Raw document exceeds 8 MiB");
+                            ensure!(
+                                text.len() <= 32 * 1024 * 1024,
+                                "Raw document exceeds 32 MiB"
+                            );
                             let guide = Guide::parse_preserving_selection(&text, &format)?;
                             editor::validate_guide(&guide)?;
                             Output::Candidate(guide)
@@ -323,12 +326,14 @@ impl App {
             Ok(_) if !current || self.cancelled.load(Ordering::Acquire) => {
                 self.shell.status = "Result discarded after cancellation or changed inputs.".into()
             }
-            Ok(Output::Guide(guide, path)) => {
+            Ok(Output::Guide(mut guide, path)) => {
                 self.reset_installation();
+                self.apply_direct_markdown_if_enabled(&mut guide, path.as_deref());
                 self.wizard =
                     (!guide.components.is_empty()).then(|| modsync::wizard::Wizard::new(&guide));
                 self.utility = false;
                 self.guide = Some(guide);
+                self.guide_digest_cache = None;
                 self.selected = 0;
                 self.page = 0;
                 self.downloads.unsaved_records = false;
@@ -356,6 +361,7 @@ impl App {
             Ok(Output::Closed) => {
                 self.reset_installation();
                 self.guide = None;
+                self.guide_digest_cache = None;
                 self.loaded_input = None;
                 self.input.clear();
                 self.wizard = None;
@@ -397,23 +403,29 @@ impl App {
                 }
             }
         }
+        let can_switch_page = available && (self.completed_base.is_none() || self.wizard.is_none());
         let mut work = None;
         egui::TopBottomPanel::top("legacy_menu").show(ctx,|ui|{
+            use super::automation::ResponseExt as _;
             ui.horizontal_wrapped(|ui|{
-                ui.menu_button("File",|ui|{if ui.add_enabled(available,egui::Button::new("Open File…")).clicked(){work=Some(Work::PickGuide);ui.close();}
+                ui.menu_button("File",|ui|{if ui.add_enabled(can_switch_page,egui::Button::new("Open File…")).clicked(){work=Some(Work::PickGuide);ui.close();}
                 if ui.add_enabled(available&&self.guide.is_some(),egui::Button::new("Save separate guide…")).clicked(){work=Some(Work::SaveGuide);ui.close();}
-                if ui.add_enabled(available&&self.guide.is_some(),egui::Button::new("Close guide")).clicked(){self.shell.dropped=None;work=Some(Work::Close);ui.close();}
+                if ui.add_enabled(can_switch_page&&self.guide.is_some(),egui::Button::new("Close guide")).clicked(){self.shell.dropped=None;work=Some(Work::Close);ui.close();}
                 if ui.button("Exit").clicked(){self.sharing.close_confirm=true;ui.close();}});
                 ui.menu_button("Tools",|ui|{
-                    if ui.add_enabled(available,egui::Button::new("Editor Mode")).clicked(){self.utility=true;self.page=3;ui.close();}
+                    if ui.add_enabled(can_switch_page,egui::Button::new("Editor Mode")).clicked(){
+                        if self.wizard.is_none() { self.reset_installation(); }
+                        self.utility=true;
+                        self.page=3;
+                        ui.close();
+                    }
                     for(label,open)in[("Manage Checkpoints",&mut self.checkpoints.open),("Settings",&mut self.desktop.open),("Managed Deployment Status / Purge",&mut self.deployment.open),("Show Output Log",&mut self.shell.log_open),("Merge guides",&mut self.merge.open),("Conflict analysis",&mut self.tools.conflicts_open),("Provider updates",&mut self.tools.updates_open)]{if ui.button(label).clicked(){*open=true;ui.close();}}
                     if ui.add_enabled(available, egui::Button::new("Run standalone HoloPatcher")).clicked() { self.standalone.open = true; }
-                    if ui.add_enabled(available, egui::Button::new("Fix iOS case sensitivity")).clicked() { self.maintenance_open(false); ui.close(); }
+                    if ui.add_enabled(available, egui::Button::new("Fix filesystem case sensitivity")).clicked() { self.maintenance_open(false); ui.close(); }
                     if ui.add_enabled(available, egui::Button::new("Fix file/folder permissions")).clicked() { self.maintenance_open(true); ui.close(); }
                 });
                 ui.menu_button("Help", |ui| {
-                    ui.hyperlink_to("Create GitHub Issue", "https://github.com/arrenkaetris/ModSync/issues/new");
-                    ui.hyperlink_to("Sponsor on GitHub", "https://github.com/sponsors/arrenkaetris");
+                    ui.hyperlink_to("Create GitHub Issue", "https://github.com/bodencrouch/ModSync.rs/issues/new");
                     ui.separator();
                     link_menu(ui, "DeadlyStream", &[("Discord", "https://discord.gg/nDkHXfc36s"), ("Website", "https://deadlystream.com")]);
                     link_menu(ui, "KOTOR Community Portal", &[("Discord", "https://discord.com/invite/kotor"), ("Website", "https://kotor.neocities.org")]);
@@ -421,43 +433,48 @@ impl App {
                 });
                 ui.menu_button("About", |ui| {
                     if ui.button("About ModSync.rs").clicked() { self.shell.about = true; }
-                    link_menu(ui, "The ModSync Project", &[("DeadlyStream", "https://deadlystream.com/files/file/2317-kotormodsync/"), ("GitHub", "https://github.com/arrenkaetris/ModSync")]);
-                    holopatcher_links(ui);
+                    link_menu(ui, "The ModSync Project", &[("DeadlyStream", "https://deadlystream.com/files/file/2317-kotormodsync/"), ("GitHub", "https://github.com/bodencrouch/ModSync.rs")]);
                 });
-                ui.menu_button("More", |ui| {
-                    ui.menu_button("Other Projects", |ui| {
-                        ui.menu_button("PyKotor Library", |ui| {
-                            // A parent menu cannot also open a link in egui; retain its destination as a named child.
-                            ui.hyperlink_to("PyKotor Library", "https://github.com/NickHugi/PyKotor");
-                            holopatcher_links(ui);
-                            link_menu(ui, "Holocron Toolset", &[("GitHub", "https://github.com/NickHugi/PyKotor/blob/master/Tools/HolocronToolset"), ("DeadlyStream", "https://deadlystream.com/files/file/1982-holocron-toolset"), ("Discord", "https://discord.gg/hfAqtkVEzQ")]);
-                            ui.hyperlink_to("Auto-Translate / Font Creator", "https://deadlystream.com/files/file/2375-kotor-autotranslate-tool");
-                            ui.hyperlink_to("KotorDiff", "https://deadlystream.com/files/file/2364-kotordiff");
-                        });
-                        link_menu(ui, "LIP Composer / reone toolkit", &[("DeadlyStream", "https://deadlystream.com/files/file/1862-reone-toolkit"), ("GitHub", "https://github.com/seedhartha/reone/wiki/Tooling")]);
-                        link_menu(ui, "Open-Source Odyssey/Aurora Engines", &[("KotOR.js", "https://github.com/KobaltBlu/KotOR.js"), ("NorthernLights", "https://github.com/lachjames/NorthernLights"), ("reone", "https://github.com/seedhartha/reone")]);
-                    });
-                    ui.hyperlink_to("Modding Tools", "https://deadlystream.github.io/ds-kotor-modding-wiki/en/#!pages/tools_overview.md");
-                });
-                if ui.add_enabled(available,egui::Button::new("Home")).clicked(){self.utility=true;self.page=0;}
-                if ui.add_enabled(available&&self.guide.is_some(),egui::Button::new("Raw document")).clicked(){self.shell.raw_open=true;}
+                if ui.add_enabled(can_switch_page,egui::Button::new("Home")).auto_id("nav.home", "Home").clicked(){
+                    if self.wizard.is_none() { self.reset_installation(); }
+                    self.utility=true;
+                    self.page=0;
+                }
+                if ui.add_enabled(can_switch_page&&self.guide.is_some(),egui::Button::new("Raw document")).clicked(){self.shell.raw_open=true;}
             });
-            ui.horizontal_wrapped(|ui|{for(label,page)in[("Getting started",0),("Summary / selection",1),("Validation / install",2),("Editor",3)]{if ui.add_enabled(available,egui::Button::new(label).selected(self.utility&&self.page==page)).clicked(){self.utility=true;self.page=page;}}
-                if self.wizard.is_some()&&ui.button("Wizard mode").clicked(){self.utility=false;}ui.label(&self.shell.status);});
+            ui.horizontal_wrapped(|ui|{
+                for(id,label,page)in[
+                    ("nav.getting_started","Getting started",0),
+                    ("nav.summary","Summary / selection",1),
+                    ("nav.validation","Validation / install",2),
+                    ("nav.editor","Editor",3),
+                ]{
+                    if ui.add_enabled(can_switch_page,egui::Button::new(label).selected(self.utility&&self.page==page)).auto_id(id, label).clicked(){
+                        if self.wizard.is_none() { self.reset_installation(); }
+                        self.utility=true;
+                        self.page=page;
+                    }
+                }
+                if self.wizard.is_some()&&ui.button("Wizard mode").auto_id("nav.wizard", "Wizard mode").clicked(){self.utility=false;}
+                ui.label(&self.shell.status);
+            });
         });
         if let Some(path) = self.shell.dropped.clone() {
             let mut load = false;
             let mut cancel = false;
-            let response = egui::Modal::new(egui::Id::new("confirm_dropped_guide"))
-                .show(ctx, |ui| {
-                    ui.heading("Load dropped guide?");
-                    ui.label(path.display().to_string());
-                    ui.label("This replaces the loaded guide after sharing stops. It never installs automatically.");
-                    load = ui.add_enabled(available, egui::Button::new("Load this guide")).clicked();
-                    let button = ui.button("Cancel");
-                    if !self.shell.drop_shown { button.request_focus(); }
-                    cancel = button.clicked();
-                });
+            let response = super::automation::with_modal("confirm_dropped_guide", || {
+                use super::automation::ResponseExt as _;
+                egui::Modal::new(egui::Id::new("confirm_dropped_guide"))
+                    .show(ctx, |ui| {
+                        ui.heading("Load dropped guide?");
+                        ui.label(path.display().to_string());
+                        ui.label("This replaces the loaded guide after sharing stops. It never installs automatically.");
+                        load = ui.add_enabled(available, egui::Button::new("Load this guide")).auto_id("modal.dropped.load", "Load this guide").clicked();
+                        let button = ui.button("Cancel").auto_id("modal.dropped.cancel", "Cancel");
+                        if !self.shell.drop_shown { button.request_focus(); }
+                        cancel = button.clicked();
+                    })
+            });
             self.shell.drop_shown = true;
             // Cancellation wins if keyboard dismissal and activation coincide.
             let dismissed = cancel || response.should_close();
@@ -623,17 +640,4 @@ fn link_menu(ui: &mut egui::Ui, label: &str, links: &[(&str, &str)]) {
             ui.hyperlink_to(*label, *url);
         }
     });
-}
-fn holopatcher_links(ui: &mut egui::Ui) {
-    link_menu(
-        ui,
-        "HoloPatcher",
-        &[
-            (
-                "DeadlyStream",
-                "https://deadlystream.com/files/file/2243-holopatcher",
-            ),
-            ("GitHub", "https://github.com/NickHugi/PyKotor"),
-        ],
-    );
 }

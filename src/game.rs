@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Detected {
@@ -94,29 +98,88 @@ const ASPYR: &[&str] = &[
     "override/lbl_miscroll_op",
 ];
 
-fn score(root: &Path, checks: &[&str]) -> usize {
-    checks
-        .iter()
-        .filter(|relative| root.join(relative).exists())
-        .count()
+#[derive(Default)]
+struct DirCache(HashMap<PathBuf, Option<HashMap<String, OsString>>>);
+
+impl DirCache {
+    fn child(&mut self, dir: &Path, segment: &str) -> Option<PathBuf> {
+        let exact = dir.join(segment);
+        if exact.exists() {
+            return Some(exact);
+        }
+        let map = self
+            .0
+            .entry(dir.to_path_buf())
+            .or_insert_with(|| {
+                let entries = std::fs::read_dir(dir).ok()?;
+                let mut names = HashMap::new();
+                for entry in entries.take(100_000).flatten() {
+                    let name = entry.file_name();
+                    if let Some(text) = name.to_str() {
+                        let key = text.to_ascii_lowercase();
+                        match names.get(&key) {
+                            Some(prev) if prev <= &name => {}
+                            _ => {
+                                names.insert(key, name);
+                            }
+                        }
+                    }
+                }
+                Some(names)
+            })
+            .as_ref()?;
+        let found = map.get(&segment.to_ascii_lowercase())?;
+        let candidate = dir.join(found);
+        candidate.exists().then_some(candidate)
+    }
+
+    fn find(&mut self, root: &Path, relative: &str) -> Option<PathBuf> {
+        let mut current = root.to_path_buf();
+        for segment in relative.split('/').filter(|s| !s.is_empty()) {
+            current = self.child(&current, segment)?;
+        }
+        Some(current)
+    }
+
+    fn has_dir(&mut self, root: &Path, relative: &str) -> bool {
+        self.find(root, relative).is_some_and(|path| path.is_dir())
+    }
+
+    fn has_file(&mut self, root: &Path, relative: &str) -> bool {
+        self.find(root, relative).is_some_and(|path| path.is_file())
+    }
+
+    fn is_asset_root(&mut self, root: &Path) -> bool {
+        root.is_dir() && (self.has_file(root, "dialog.tlk") || self.has_file(root, "chitin.key"))
+    }
+
+    fn score(&mut self, root: &Path, checks: &[&str]) -> usize {
+        checks
+            .iter()
+            .filter(|relative| self.find(root, relative).is_some())
+            .count()
+    }
 }
 
 pub fn detect(root: &Path) -> Detected {
+    let mut cache = DirCache::default();
+    let resolved = resolve_with_cache(root, &mut cache);
+    let root = resolved.as_path();
     if !root.is_dir() {
         return Detected::Unknown;
     }
-    let kotor1 = score(root, KOTOR1);
-    let kotor2 = score(root, KOTOR2);
+    let kotor1 = cache.score(root, KOTOR1);
+    let kotor2 = cache.score(root, KOTOR2);
     if kotor1 > kotor2 {
         return Detected::Kotor1;
     }
     if kotor2 == 0 {
         return Detected::Unknown;
     }
-    if !root.join("override").is_dir() {
+    if !cache.has_dir(root, "override") {
         return Detected::Kotor2Legacy;
     }
-    if score(root, ASPYR) * 10 >= ASPYR.len() * 7 {
+    if cache.score(root, ASPYR) * 10 >= ASPYR.len() * 7 {
         Detected::Kotor2Aspyr
     } else {
         Detected::Kotor2Legacy
@@ -124,14 +187,54 @@ pub fn detect(root: &Path) -> Detected {
 }
 
 pub fn resolve_install_root(root: &Path) -> PathBuf {
-    let steamassets = root.join("steamassets");
-    if steamassets.join("override").is_dir()
-        && (steamassets.join("dialog.tlk").is_file() || steamassets.join("chitin.key").is_file())
+    let mut cache = DirCache::default();
+    resolve_with_cache(root, &mut cache)
+}
+
+fn resolve_with_cache(root: &Path, cache: &mut DirCache) -> PathBuf {
+    if let Some(steamassets) = cache.find(root, "steamassets")
+        && cache.is_asset_root(&steamassets)
     {
-        steamassets
-    } else {
-        root.to_path_buf()
+        return steamassets;
     }
+    if let Some(bundle_assets) = cache.find(root, "Contents/Assets")
+        && cache.is_asset_root(&bundle_assets)
+    {
+        return bundle_assets;
+    }
+    if root
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("Contents"))
+        && let Some(assets) = cache.find(root, "Assets")
+        && cache.is_asset_root(&assets)
+    {
+        return assets;
+    }
+    if !cache.is_asset_root(root)
+        && let Ok(entries) = std::fs::read_dir(root)
+    {
+        let mut candidates = Vec::new();
+        for entry in entries.take(1_024).flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+                && let Some(bundle_assets) = cache.find(&path, "Contents/Assets")
+                && cache.is_asset_root(&bundle_assets)
+            {
+                candidates.push(bundle_assets);
+                if candidates.len() > 1 {
+                    break;
+                }
+            }
+        }
+        if candidates.len() == 1 {
+            return candidates.pop().unwrap();
+        }
+    }
+    root.to_path_buf()
 }
 
 pub fn aspyr_exclusive(component: &crate::Component) -> bool {

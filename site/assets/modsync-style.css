@@ -1,5 +1,5 @@
 /* ModSync style: the ModSync design system (K1 palette in dark, the classic installer
-   Light palette in light). A third site style next to Kolto Labs and Classic; it only
+   Light palette in light). An optional site style alongside Classic; it only
    changes visual styling, content and controls stay shared. No webfonts: Verdana and
    Segoe UI are what the desktop app uses. */
 :root[data-site-style='modsync'] {

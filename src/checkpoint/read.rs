@@ -379,22 +379,33 @@ impl Store {
             document.origin == session.origin,
             "Checkpoint/session capability mismatch"
         );
+        if let Some(receipt) = &document.preparation {
+            crate::k2_preparation::validate_receipt(receipt)?;
+        }
         if document.kind == "Baseline" {
             ensure!(
                 document.sequence == 0
                     && document.parent_id.is_none()
                     && document.completed_components == session.initial_completed_components
-                    && document.component.is_none(),
+                    && document.component.is_none()
+                    && (session.parent_session_id.is_some() || document.preparation.is_none()),
                 "Malformed baseline checkpoint"
+            );
+        } else if document.kind == "Preparation" {
+            ensure!(
+                document.sequence == 1
+                    && document.parent_id.is_some()
+                    && document.component.is_none()
+                    && document.completed_components.is_empty()
+                    && document.preparation.is_some(),
+                "Malformed preparation checkpoint"
             );
         } else {
             ensure!(
                 document.kind == "Component"
                     && document.sequence > 0
-                    && document
-                        .sequence
-                        .checked_add(session.initial_completed_components.len() as u64)
-                        == Some(document.completed_components.len() as u64),
+                    && document.completed_components.len()
+                        > session.initial_completed_components.len(),
                 "Malformed component checkpoint sequence"
             );
             id(document
@@ -517,26 +528,47 @@ impl Store {
         checkpoint: Option<&str>,
         flag: &AtomicBool,
     ) -> Result<VerificationReport> {
+        self.verify_inner(session, checkpoint, flag, false)
+    }
+    pub(super) fn verify_cached(
+        &self,
+        session: &str,
+        checkpoint: Option<&str>,
+        flag: &AtomicBool,
+    ) -> Result<VerificationReport> {
+        self.verify_inner(session, checkpoint, flag, true)
+    }
+    fn verify_inner(
+        &self,
+        session: &str,
+        checkpoint: Option<&str>,
+        flag: &AtomicBool,
+        cached: bool,
+    ) -> Result<VerificationReport> {
         self.validate_location()?;
         cancelled(flag)?;
         self.ensure_no_pending()?;
         let (_, head, history) = self.checked_history(session)?;
         let checkpoint = checkpoint.unwrap_or(&head.checkpoint_id);
         id(checkpoint)?;
-        let document = history
-            .iter()
-            .find(|document| document.checkpoint_id == checkpoint)
-            .context("Checkpoint is not in committed HEAD ancestry")?;
+        let document = &history.get(self, checkpoint)?;
         let mut objects = super::auxiliary::objects(document);
         if let Some(receipt) = &head.finalization_receipt {
             objects.insert((receipt.sha256.clone(), receipt.size));
         }
         for (sha256, size) in &objects {
             cancelled(flag)?;
-            ensure!(
-                hash_file(&self.object_path(sha256)?, flag)? == (sha256.clone(), *size),
-                "Checkpoint object hash or length mismatch: {sha256}"
-            );
+            if cached {
+                self.verify_object_cached(sha256, *size, flag)
+                    .with_context(|| {
+                        format!("Checkpoint object hash or length mismatch: {sha256}")
+                    })?;
+            } else {
+                ensure!(
+                    hash_file(&self.object_path(sha256)?, flag)? == (sha256.clone(), *size),
+                    "Checkpoint object hash or length mismatch: {sha256}"
+                );
+            }
         }
         ensure!(
             self.read_head(session)? == head,

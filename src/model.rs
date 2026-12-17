@@ -6,6 +6,7 @@ mod text;
 pub(crate) mod yaml;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
@@ -118,6 +119,54 @@ pub struct Instruction {
     pub restrictions: Vec<String>,
 }
 
+fn compact_instruction_defaults(guide: &mut Value) -> Result<()> {
+    fn components(values: &mut [Value], depth: usize) -> Result<()> {
+        ensure!(depth <= 64, "Compact component nesting exceeds 64");
+        for component in values {
+            let object = component
+                .as_object_mut()
+                .context("Invalid compact component")?;
+            if let Some(instructions) = object.get_mut("Instructions").and_then(Value::as_array_mut)
+            {
+                for instruction in instructions {
+                    let original = instruction.clone();
+                    let fields = instruction
+                        .as_object_mut()
+                        .context("Invalid compact instruction")?;
+                    if fields.get("Arguments").and_then(Value::as_str) == Some("") {
+                        fields.remove("Arguments");
+                    }
+                    for key in ["Dependencies", "Restrictions"] {
+                        if fields
+                            .get(key)
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                        {
+                            fields.remove(key);
+                        }
+                    }
+                    let restored: Instruction = serde_json::from_value(instruction.clone())?;
+                    ensure!(
+                        serde_json::to_value(restored)? == original,
+                        "Compact instruction defaults did not restore the complete instruction"
+                    );
+                }
+            }
+            if let Some(options) = object.get_mut("Options").and_then(Value::as_array_mut) {
+                components(options, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+    components(
+        guide
+            .get_mut("thisMod")
+            .and_then(Value::as_array_mut)
+            .context("Compact guide needs components")?,
+        0,
+    )
+}
+
 impl Guide {
     /// File-open/install ingestion drafts prose Markdown, matching the C# file loader.
     /// Conversion remains opt-in through draft::generate.
@@ -191,6 +240,11 @@ impl Guide {
         Self::parse_observed(text, format, false)
     }
 
+    /// Parse an internal canonicalized document without emitting duplicate-option stderr logs.
+    pub(crate) fn parse_preserving_selection_quiet(text: &str, format: &str) -> Result<Self> {
+        Self::parse_observed_with(text, format, false, false)
+    }
+
     /// Markdown's fenced instruction blocks parse through here: the C# Markdown ingest path
     /// never runs load-time duplicate-option removal, so neither may its embedded guides.
     pub(crate) fn parse_without_dedup(
@@ -198,12 +252,21 @@ impl Guide {
         format: &str,
         default_selection: bool,
     ) -> Result<Self> {
-        Self::parse_with(text, format, false, default_selection)
+        Self::parse_with(text, format, false, default_selection, true)
     }
 
     fn parse_observed(text: &str, format: &str, default_selection: bool) -> Result<Self> {
+        Self::parse_observed_with(text, format, default_selection, true)
+    }
+
+    fn parse_observed_with(
+        text: &str,
+        format: &str,
+        default_selection: bool,
+        log_dedup: bool,
+    ) -> Result<Self> {
         let started = std::time::Instant::now();
-        let mut result = Self::parse_with(text, format, true, default_selection);
+        let mut result = Self::parse_with(text, format, true, default_selection, log_dedup);
         let normalized = format.trim().to_ascii_lowercase();
         let kind = canonical_format(&normalized).unwrap_or(
             if normalized.is_empty() || normalized == "auto" {
@@ -235,15 +298,22 @@ impl Guide {
         default_selection: bool,
         budget: &mut yaml::Budget,
     ) -> Result<Self> {
-        Self::parse_with_yaml_budget(text, "yaml", false, default_selection, budget)
+        Self::parse_with_yaml_budget(text, "yaml", false, default_selection, true, budget)
     }
 
-    fn parse_with(text: &str, format: &str, dedup: bool, default_selection: bool) -> Result<Self> {
+    fn parse_with(
+        text: &str,
+        format: &str,
+        dedup: bool,
+        default_selection: bool,
+        log_dedup: bool,
+    ) -> Result<Self> {
         Self::parse_with_yaml_budget(
             text,
             format,
             dedup,
             default_selection,
+            log_dedup,
             &mut yaml::Budget::default(),
         )
     }
@@ -253,17 +323,19 @@ impl Guide {
         format: &str,
         dedup: bool,
         default_selection: bool,
+        log_dedup: bool,
         yaml_budget: &mut yaml::Budget,
     ) -> Result<Self> {
         ensure!(
             text.len() as u64 <= text::GUIDE_LIMIT,
-            "Guide exceeds 8 MiB"
+            "Guide exceeds 32 MiB"
         );
         let text = text.trim_start_matches('\u{feff}');
         let format = format.trim().to_ascii_lowercase();
         if format.is_empty() || format == "auto" {
             for hint in ["toml", "md", "yaml"] {
-                if let Ok(guide) = Self::parse_with(text, hint, dedup, default_selection) {
+                if let Ok(guide) = Self::parse_with(text, hint, dedup, default_selection, log_dedup)
+                {
                     return Ok(guide);
                 }
             }
@@ -272,9 +344,10 @@ impl Guide {
             } else {
                 "json"
             };
-            return Self::parse_with(text, terminal, dedup, default_selection).with_context(|| {
-                format!("Autodetect instruction format: terminal {terminal} parser")
-            });
+            return Self::parse_with(text, terminal, dedup, default_selection, log_dedup)
+                .with_context(|| {
+                    format!("Autodetect instruction format: terminal {terminal} parser")
+                });
         }
         let mut guide: Self = match canonical_format(&format).unwrap_or(&format) {
             "toml" => {
@@ -324,7 +397,10 @@ impl Guide {
                         if value.is_null() {
                             continue;
                         }
-                        if marked_metadata || value.get("fileFormatVersion").is_some() {
+                        if marked_metadata
+                            || value.get("fileFormatVersion").is_some()
+                            || has_provenance_keys(&value)
+                        {
                             ensure!(value.is_object(), "YAML metadata must be a mapping");
                             guide.metadata.insert("metadata".into(), value);
                         } else {
@@ -374,7 +450,7 @@ impl Guide {
         if dedup && canonical_format(&format) != Some("md") {
             let referenced = selection_references(&guide.components);
             for component in &mut guide.components {
-                remove_duplicate_options(component, &referenced);
+                remove_duplicate_options(component, &referenced, log_dedup);
             }
         }
         if default_selection && !guide.components.iter().any(|c| c.is_selected) {
@@ -457,6 +533,29 @@ impl Guide {
     }
 
     pub fn render(&self, format: &str) -> Result<String> {
+        self.render_with_compact_instruction_defaults(format, false)
+    }
+
+    /// Omit only empty instruction fields whose deserialization defaults restore
+    /// the identical instruction. Provenance dictionaries are never traversed.
+    /// The ordinary TOML byte, node and depth limits still apply to the result.
+    pub fn render_with_compact_instruction_defaults(
+        &self,
+        format: &str,
+        compact: bool,
+    ) -> Result<String> {
+        ensure!(
+            !compact || canonical_format(format) == Some("toml"),
+            "Compact instruction defaults require TOML output"
+        );
+        self.validate_native_option_scope()?;
+        // The closed execution exception never rewrites stored source order.
+        crate::k1_widescreen_recipe::execution_order(self)?;
+        let explicit_order = self.source_order()?.is_some();
+        ensure!(
+            !explicit_order || matches!(canonical_format(format), Some("toml" | "json")),
+            "ModSyncSourceOrder is preserved only by TOML and JSON exports"
+        );
         const CONTENT_FIELDS: &[&str] = &[
             "preambleContent",
             "epilogueContent",
@@ -469,7 +568,7 @@ impl Guide {
             .get("metadata")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({}));
-        for key in CONTENT_FIELDS {
+        for key in CONTENT_FIELDS.iter().chain(PROVENANCE_KEYS.iter()) {
             if let Some(content) = self.metadata.get(*key) {
                 let fields = metadata
                     .as_object_mut()
@@ -495,7 +594,10 @@ impl Guide {
         Ok(match format {
             "toml" => {
                 let mut value = serde_json::to_value(self)?;
-                for key in CONTENT_FIELDS {
+                if compact {
+                    compact_instruction_defaults(&mut value)?;
+                }
+                for key in CONTENT_FIELDS.iter().chain(PROVENANCE_KEYS.iter()) {
                     value.as_object_mut().unwrap().remove(*key);
                 }
                 if metadata.as_object().is_none_or(|m| !m.is_empty()) {
@@ -505,8 +607,36 @@ impl Guide {
                 let mut budget = crate::json_native::ValueBudget::default();
                 crate::json_native::to_toml_pretty(&value, &mut budget)?
             }
+            "json" if explicit_order => {
+                let mut value = serde_json::to_value(self)?;
+                if let Some(prov) = extract_provenance_map(&metadata) {
+                    let meta_obj = value
+                        .as_object_mut()
+                        .unwrap()
+                        .entry("metadata")
+                        .or_insert_with(|| serde_json::json!({}));
+                    if let Some(m) = meta_obj.as_object_mut() {
+                        for (k, v) in prov {
+                            m.insert(k, v);
+                        }
+                    }
+                }
+                serde_json::to_string_pretty(&value)?
+            }
+            "json" if self.has_provenance() => {
+                let prov = extract_provenance_map(&metadata).unwrap_or_default();
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "metadata": prov,
+                    "thisMod": &self.components,
+                }))?
+            }
             "json" => serde_json::to_string_pretty(&self.components)?,
-            "xml" => crate::xml::render(&serde_json::to_value(&self.components)?)?,
+            "xml" => crate::xml::render_with_metadata(
+                &serde_json::to_value(&self.components)?,
+                extract_provenance_map(&metadata)
+                    .map(serde_json::Value::Object)
+                    .as_ref(),
+            )?,
             "yaml" => {
                 let mut text = String::new();
                 let mut budget = crate::json_native::ValueBudget::default();
@@ -534,6 +664,78 @@ impl Guide {
         crate::recovery::atomic_write(&path, output.as_bytes())
     }
 
+    /// True when at least one optional guide provenance key (`guideVersion`,
+    /// `guideDate`, `guideTag`, `guideRepository`) is present in `metadata`.
+    pub fn has_provenance(&self) -> bool {
+        self.metadata
+            .get("metadata")
+            .is_some_and(has_provenance_keys)
+            || PROVENANCE_KEYS
+                .iter()
+                .any(|key| self.metadata.get(*key).is_some_and(|v| !v.is_null()))
+    }
+
+    /// Optional authored `guideVersion` provenance field.
+    pub fn guide_version(&self) -> Option<&str> {
+        self.provenance_field("guideVersion")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Optional authored `guideDate` provenance field parsed to UTC Unix seconds
+    /// (`YYYY-MM-DD` resolves to `23:59:59Z` of that day so releases uploaded on
+    /// the guide's publication day remain eligible).
+    pub fn guide_date_epoch(&self) -> Option<i64> {
+        let val = self.provenance_field("guideDate")?;
+        if let Some(ts) = val.as_i64() {
+            return Some(ts);
+        }
+        let raw = val
+            .as_str()
+            .or_else(|| {
+                val.get("$__toml_private_datetime")
+                    .and_then(serde_json::Value::as_str)
+            })?
+            .trim();
+        if raw.is_empty() {
+            return None;
+        }
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw) {
+            return Some(dt.timestamp());
+        }
+        if let Ok(date) = chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d") {
+            return date
+                .and_hms_opt(23, 59, 59)
+                .map(|ndt| ndt.and_utc().timestamp());
+        }
+        if let Some(date_prefix) = raw.get(..10)
+            && let Ok(date) = chrono::NaiveDate::parse_from_str(date_prefix, "%Y-%m-%d")
+        {
+            return date
+                .and_hms_opt(23, 59, 59)
+                .map(|ndt| ndt.and_utc().timestamp());
+        }
+        raw.parse::<i64>().ok()
+    }
+
+    fn provenance_field(&self, canonical_key: &str) -> Option<&serde_json::Value> {
+        if let Some(inner) = self
+            .metadata
+            .get("metadata")
+            .and_then(serde_json::Value::as_object)
+            && let Some((_, v)) = inner
+                .iter()
+                .find(|(k, v)| k.eq_ignore_ascii_case(canonical_key) && !v.is_null())
+        {
+            return Some(v);
+        }
+        self.metadata
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(canonical_key) && !v.is_null())
+            .map(|(_, v)| v)
+    }
+
     /// The GUIDs a Dependency or Restriction (of a component or an instruction) finds
     /// selected: each selected top-level component and its selected immediate options.
     /// C# `FindComponentFromGuid` looks no deeper, and its loader keeps no option below
@@ -545,6 +747,146 @@ impl Guide {
             .flat_map(|c| std::iter::once(c).chain(c.options.iter().filter(|o| o.is_selected)))
             .map(|c| c.guid.to_ascii_lowercase())
             .collect()
+    }
+
+    /// Explicit exhaustive top-level order. This is guide metadata, never an
+    /// approval or a component edit; legacy guides have no such policy.
+    fn source_order(&self) -> Result<Option<Vec<usize>>> {
+        let Some(value) = self.metadata.get("ModSyncSourceOrder") else {
+            return Ok(None);
+        };
+        let entries = value
+            .as_array()
+            .context("ModSyncSourceOrder must be an array")?;
+        ensure!(
+            !entries.is_empty()
+                && entries.len() <= 10_000
+                && entries.len() == self.components.len(),
+            "ModSyncSourceOrder must exhaustively name 1..10000 top-level components"
+        );
+        let canonical = |text: &str| -> Result<()> {
+            let parsed = uuid::Uuid::parse_str(text)
+                .context("ModSyncSourceOrder requires GUID identities")?;
+            ensure!(
+                parsed.hyphenated().to_string() == text,
+                "ModSyncSourceOrder requires canonical lowercase GUID identities"
+            );
+            Ok(())
+        };
+        let mut inventory = BTreeMap::new();
+        for (index, component) in self.components.iter().enumerate() {
+            canonical(&component.guid)?;
+            ensure!(
+                inventory.insert(component.guid.as_str(), index).is_none(),
+                "Duplicate source-order component identity"
+            );
+        }
+        let mut seen = BTreeSet::new();
+        let mut order = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let guid = entry
+                .as_str()
+                .context("ModSyncSourceOrder entries must be strings")?;
+            canonical(guid)?;
+            ensure!(seen.insert(guid), "Duplicate ModSyncSourceOrder entry");
+            order.push(
+                *inventory
+                    .get(guid)
+                    .context("ModSyncSourceOrder contains an unknown top-level GUID")?,
+            );
+        }
+        Ok(Some(order))
+    }
+
+    fn validate_source_order(&self, order: &[usize]) -> Result<()> {
+        let resolution = self.resolve_dependencies()?;
+        ensure!(
+            resolution.errors.is_empty() && resolution.order.is_some(),
+            "ModSyncSourceOrder has invalid or circular InstallBefore/InstallAfter references: {}",
+            listed_errors(&resolution.errors).join("\n")
+        );
+        let index: BTreeMap<_, _> = self
+            .components
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (crate::guid::key_ascii(&c.guid), i))
+            .collect();
+        let mut positions = vec![0; order.len()];
+        for (position, &index) in order.iter().enumerate() {
+            positions[index] = position;
+        }
+        let mut next = vec![Vec::new(); order.len()];
+        let mut indegree = vec![0usize; order.len()];
+        let mut edge = |from: usize, to: usize| -> Result<()> {
+            if self.components[from].is_selected && self.components[to].is_selected {
+                ensure!(
+                    positions[from] < positions[to],
+                    "ModSyncSourceOrder contradicts a selected dependency/order edge"
+                );
+            }
+            if !next[from].contains(&to) {
+                next[from].push(to);
+                indegree[to] += 1;
+            }
+            Ok(())
+        };
+        for (i, component) in self.components.iter().enumerate() {
+            for dependency in component
+                .dependencies
+                .iter()
+                .chain(&component.install_after)
+            {
+                if let Some(&j) = index.get(&crate::guid::key_ascii(dependency)) {
+                    edge(j, i)?;
+                } else if component.dependencies.contains(dependency) {
+                    // An immediate selected option belongs to its top-level owner.
+                    for (j, owner) in self.components.iter().enumerate() {
+                        if i != j
+                            && owner.options.iter().any(|option| {
+                                option.is_selected
+                                    && crate::guid::key_ascii(&option.guid)
+                                        == crate::guid::key_ascii(dependency)
+                            })
+                        {
+                            edge(j, i)?;
+                        }
+                    }
+                }
+            }
+            for before in &component.install_before {
+                if let Some(&j) = index.get(&crate::guid::key_ascii(before)) {
+                    edge(i, j)?;
+                }
+            }
+        }
+        let mut queue: std::collections::VecDeque<_> =
+            (0..order.len()).filter(|&i| indegree[i] == 0).collect();
+        let mut visited = 0;
+        while let Some(i) = queue.pop_front() {
+            visited += 1;
+            for &j in &next[i] {
+                indegree[j] -= 1;
+                if indegree[j] == 0 {
+                    queue.push_back(j);
+                }
+            }
+        }
+        ensure!(
+            visited == order.len(),
+            "ModSyncSourceOrder contains a dependency/order cycle"
+        );
+        if self.ordering.widescreen_last {
+            let mut remaining = false;
+            for &i in order.iter().filter(|&&i| self.components[i].is_selected) {
+                let widescreen = crate::phase::widescreen(&self.components[i]);
+                ensure!(
+                    !remaining || widescreen,
+                    "ModSyncSourceOrder cannot be represented by Base then Remaining phases"
+                );
+                remaining |= widescreen;
+            }
+        }
+        Ok(())
     }
 
     /// The order C# installs the selected components in
@@ -561,7 +903,20 @@ impl Guide {
     /// `FindComponentFromGuid` looks those up too (not options nested below them): it is
     /// met when the option's and its component's selection flags are set, whether or not
     /// a Choose step runs the option, and it adds no ordering edge, as in C#.
+    fn validate_native_option_scope(&self) -> Result<()> {
+        crate::archive_generation::reviewed_master::validate_guide(self)?;
+        ensure!(
+            !self.components.iter().any(|component| component
+                .options
+                .iter()
+                .any(crate::archive_generation::source_plan_patcher::contains_native,)),
+            "Source-plan native operations cannot occur inside options"
+        );
+        Ok(())
+    }
+
     pub fn ordered(&self) -> Result<Vec<&Component>> {
+        self.validate_native_option_scope()?;
         use crate::guid::key_ascii;
         let Ordering {
             markdown,
@@ -616,6 +971,22 @@ impl Guide {
                     c.name
                 );
             }
+        }
+        if let Some(order) = crate::k1_widescreen_recipe::execution_order(self)? {
+            self.validate_source_order(&order)?;
+            return Ok(order
+                .into_iter()
+                .filter(|&i| chosen(i))
+                .map(|i| &self.components[i])
+                .collect());
+        }
+        if let Some(order) = self.source_order()? {
+            self.validate_source_order(&order)?;
+            return Ok(order
+                .into_iter()
+                .filter(|&i| chosen(i))
+                .map(|i| &self.components[i])
+                .collect());
         }
         if preserve_input_order {
             return Ok(selected);
@@ -708,8 +1079,8 @@ impl Guide {
 
     /// Whether `parse(text, "auto")` reads `text` as Markdown.
     pub fn markdown_text(text: &str) -> bool {
-        Self::parse_with(text, "toml", true, true).is_err()
-            && Self::parse_with(text, "md", true, true).is_ok()
+        Self::parse_with(text, "toml", true, true, false).is_err()
+            && Self::parse_with(text, "md", true, true, false).is_ok()
     }
 
     /// C# `convert` (`ModBuildConverter.HandleDependencyResolutionErrors` over
@@ -720,6 +1091,13 @@ impl Guide {
     /// missing references but still refuses a cycle: C# writes an empty guide there.
     /// Returns the warning lines C# logs when `ignore_errors` lets errors through.
     pub fn sort_like_dependency_resolver(&mut self, ignore_errors: bool) -> Result<Vec<String>> {
+        self.validate_native_option_scope()?;
+        let execution = crate::k1_widescreen_recipe::execution_order(self)?;
+        if let Some(order) = self.source_order()? {
+            self.validate_source_order(execution.as_deref().unwrap_or(&order))?;
+            self.reorder(order);
+            return Ok(Vec::new());
+        }
         let Resolution { errors, order } = self.resolve_dependencies()?;
         let listed = listed_errors(&errors);
         ensure!(
@@ -748,6 +1126,13 @@ impl Guide {
     /// InstallBefore/InstallAfter reference on any top-level component, selected or not,
     /// stops the run; otherwise the components take the resolver's order, as in convert.
     pub fn sort_for_install(&mut self) -> Result<()> {
+        self.validate_native_option_scope()?;
+        let execution = crate::k1_widescreen_recipe::execution_order(self)?;
+        if let Some(order) = self.source_order()? {
+            self.validate_source_order(execution.as_deref().unwrap_or(&order))?;
+            self.reorder(order);
+            return Ok(());
+        }
         let Resolution { errors, order } = self.resolve_dependencies()?;
         ensure!(
             errors.is_empty(),
@@ -1081,6 +1466,7 @@ fn option_has_selection_identity(
 fn remove_duplicate_options(
     component: &mut Component,
     referenced: &BTreeSet<crate::guid::Identity>,
+    log_dedup: bool,
 ) {
     let mut drop = vec![false; component.options.len()];
     let mut dropped = BTreeSet::new();
@@ -1099,11 +1485,13 @@ fn remove_duplicate_options(
                 if let Some(id) = guid_key(&duplicate.guid) {
                     dropped.insert(id);
                 }
-                eprintln!(
-                    "Component '{}': Duplicate option detected - '{}' (GUID: {}) has identical \
-                     instructions to '{}' (GUID: {}). Removing duplicate.",
-                    component.name, duplicate.name, duplicate.guid, kept.name, kept.guid
-                );
+                if log_dedup {
+                    eprintln!(
+                        "Component '{}': Duplicate option detected - '{}' (GUID: {}) has identical \
+                         instructions to '{}' (GUID: {}). Removing duplicate.",
+                        component.name, duplicate.name, duplicate.guid, kept.name, kept.guid
+                    );
+                }
             }
         }
     }
@@ -1509,4 +1897,40 @@ fn tomlyn_text(text: &str) -> String {
     } else {
         text.to_owned()
     }
+}
+
+pub const PROVENANCE_KEYS: [&str; 4] = ["guideVersion", "guideDate", "guideTag", "guideRepository"];
+
+pub(crate) fn has_provenance_keys(value: &serde_json::Value) -> bool {
+    let Some(obj) = value.as_object() else {
+        return false;
+    };
+    PROVENANCE_KEYS.iter().any(|target| {
+        obj.iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case(target) && !v.is_null())
+    })
+}
+
+pub(crate) fn extract_provenance_map(
+    value: &serde_json::Value,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let obj = value.as_object()?;
+    let mut out = serde_json::Map::new();
+    for canonical in PROVENANCE_KEYS {
+        if let Some((_, v)) = obj
+            .iter()
+            .find(|(k, v)| k.eq_ignore_ascii_case(canonical) && !v.is_null())
+        {
+            let normalized = if let Some(dt) = v
+                .get("$__toml_private_datetime")
+                .and_then(serde_json::Value::as_str)
+            {
+                serde_json::Value::String(dt.to_owned())
+            } else {
+                v.clone()
+            };
+            out.insert(canonical.to_owned(), normalized);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
