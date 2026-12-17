@@ -54,15 +54,14 @@ class WorkflowGraph(unittest.TestCase):
         gate = main["jobs"]["result"]
         self.assertIn("always()", gate["if"])
         self.assertEqual(set(gate["needs"]), {
-            "plan", "toolkit", "lint", "production", "acquire", "install", "comparison",
+            "plan", "production", "acquire", "install", "comparison",
         })
         collector = next(step for step in gate["steps"] if "NEEDS_JSON" in step.get("env", {}))
         self.assertIn("REQUIRE_COMPARISON", collector["env"])
         self.assertIn("REQUIRE_PRODUCTION", collector["env"])
         self.assertIn("REQUIRE_ACQUIRE", collector["env"])
-        self.assertIn("REQUIRE_LINT", collector["env"])
-        self.assertIn("!= 'quick'", main["jobs"]["lint"]["if"])
-        self.assertIn("!= 'quick'", collector["env"]["REQUIRE_LINT"])
+        self.assertEqual(set(main["jobs"]), {*gate["needs"], "result"})
+        self.assertNotIn("REQUIRE_LINT", collector["env"])
         producer = main["jobs"]["production"]
         self.assertEqual(producer["uses"], "./.github/workflows/production-build.yml")
         self.assertEqual(producer["with"]["modes"], "${{ needs.plan.outputs.modes }}")

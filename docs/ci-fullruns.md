@@ -30,6 +30,10 @@ build the chosen applications, install, and compare. The default covers both
 games and both application routes. Choose `install_profile=exhaustive`
 for release qualification including the selected movie variants.
 
+Run **Build and lint ModSync** for Rust build checks and **Test CI tooling**
+for the Python workflow tooling. The retail installation gate reports on
+planning, binary production, archive acquisition, installation, and comparison.
+
 The planner records exact engine and guide commits. The guide pin comes from
 `.github/fullrun.json` unless `counterpart_sha` supplies another reviewed
 40-character commit. Acquisition verifies archives once per game. The
