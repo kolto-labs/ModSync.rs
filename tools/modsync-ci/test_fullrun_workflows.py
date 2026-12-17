@@ -140,6 +140,10 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(template["if"], "needs.plan.outputs.operation == 'template'")
         self.assertEqual(template["strategy"]["matrix"]["game"], "${{ fromJSON(needs.plan.outputs.games) }}")
         self.assertRegex(template["env"]["KQ_REV"], r"^[0-9a-f]{40}$")
+        install = next(step for step in template["steps"]
+                       if step.get("name") == "Install the pinned Odyssey template generator")
+        self.assertIn('CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV"', install["run"])
+        self.assertIn('--rev "$KQ_REV" --locked', install["run"])
         self.assertEqual(main["jobs"]["template_comparison"]["needs"], ["plan", "template_install"])
         for event, head_repo, requested, base, expected, profile in (
                 ("pull_request", None, "", "feature", "template", "full"),

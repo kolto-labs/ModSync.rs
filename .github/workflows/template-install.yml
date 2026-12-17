@@ -49,6 +49,7 @@ jobs:
           key: fullrun-template
       - name: Install the pinned Odyssey template generator
         run: |
+          CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV" \
           cargo install --git https://github.com/kolto-labs/kotor-mcp \
             --rev "$KQ_REV" --locked --root "$RUNNER_TEMP/kq" kq-cli
           "$RUNNER_TEMP/kq/bin/kq" init-game --help
