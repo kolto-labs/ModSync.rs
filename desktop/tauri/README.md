@@ -93,6 +93,10 @@ The executable is under `src-tauri/target/debug/` unless you set
 `CARGO_TARGET_DIR`. Settings offers a link to the GitHub release notes.
 Desktop release artifacts and signed updates require their own release setup.
 
+To compile on GitHub's macOS and Windows runners, dispatch the existing
+**Engine full-run CI** workflow with **Build Tauri on macOS and Windows** enabled.
+The Linux Tauri build runs in the existing Rust build gate.
+
 ## Licensing
 
 The files under `src/` and the icons come from kotor-mod-manager

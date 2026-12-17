@@ -27,6 +27,10 @@ on:
         description: Requested game coverage
         options: [both, k1, k2]
         default: both
+      tauri_native:
+        description: Build Tauri on macOS and Windows
+        type: boolean
+        default: false
       mode:
         type: choice
         description: Rust application route for retail guide installs
@@ -327,6 +331,35 @@ jobs:
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev
           npm ci --no-audit --no-fund
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          npm run build
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
+
+  tauri_native:
+    name: Tauri desktop on ${{ matrix.os }}
+    needs: plan
+    if: github.event_name == 'workflow_dispatch' && inputs.tauri_native
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.plan.outputs.engine_sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/tauri/package-lock.json
+      - name: Build Tauri desktop with its embedded interface
+        working-directory: desktop/tauri
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
           npm run build
           cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
 
