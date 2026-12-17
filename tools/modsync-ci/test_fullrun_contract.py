@@ -224,13 +224,13 @@ class Aggregate(unittest.TestCase):
     def test_failure_skip_cancel_and_missing_all_fail(self):
         for state in ("failure", "skipped", "cancelled", None):
             with self.subTest(state=state), self.assertRaises(ValueError):
-                ci.aggregate("install", {"plan":{"result":"success"}, "toolkit":{"result":"success"},
+                ci.aggregate("install", {"plan":{"result":"success"},
                                          "install":{"result":state}})
     def test_requested_scope_is_explicit(self):
         self.assertEqual(ci.aggregate("check", {"plan":{"result":"success"}, "toolkit":{"result":"success"}})["operation"], "check")
-        with self.assertRaises(ValueError): ci.aggregate("full", {"plan":{"result":"success"}, "toolkit":{"result":"success"}})
+        with self.assertRaises(ValueError): ci.aggregate("full", {"plan":{"result":"success"}})
     def test_full_requires_every_runtime_stage(self):
-        results = {name: {"result": "success"} for name in ("plan", "toolkit", "install")}
+        results = {name: {"result": "success"} for name in ("plan", "install")}
         self.assertEqual(ci.aggregate("full", results)["status"], "passed")
         changed = copy.deepcopy(results)
         changed["install"]["result"] = "skipped"
@@ -246,7 +246,7 @@ class Aggregate(unittest.TestCase):
         self.assertEqual(ci.aggregate("full", results, require_production=True, require_comparison=True, require_lint=True)["status"], "passed")
 
     def test_full_and_install_require_acquire_when_present_or_requested(self):
-        base = {name: {"result": "success"} for name in ("plan", "toolkit", "install")}
+        base = {name: {"result": "success"} for name in ("plan", "install")}
         for op in ("full", "install"):
             with self.assertRaisesRegex(ValueError, "acquire"):
                 ci.aggregate(op, base, require_acquire=True)
