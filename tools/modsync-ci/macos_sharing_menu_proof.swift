@@ -8,7 +8,7 @@ func record(_ message: String) {
 }
 
 func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
-    _ = AXUIElementSetMessagingTimeout(element, 0.5)
+    _ = AXUIElementSetMessagingTimeout(element, 1.5)
     var value: CFTypeRef?
     return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
 }
@@ -33,8 +33,19 @@ func descendants(_ element: AXUIElement, depth: Int) -> [AXUIElement] {
     return [element] + children(element).flatMap { descendants($0, depth: depth - 1) }
 }
 
+func firstMatch(
+    _ element: AXUIElement, depth: Int, matches: (AXUIElement) -> Bool
+) -> AXUIElement? {
+    if matches(element) { return element }
+    guard depth > 0 else { return nil }
+    for child in children(element).reversed() {
+        if let found = firstMatch(child, depth: depth - 1, matches: matches) { return found }
+    }
+    return nil
+}
+
 func waitFor<T>(_ reason: String, _ read: () throws -> T?) throws -> T {
-    let end = ProcessInfo.processInfo.systemUptime + 20
+    let end = ProcessInfo.processInfo.systemUptime + 45
     while ProcessInfo.processInfo.systemUptime < end {
         if let value = try read() { return value }
         let next = Date(timeIntervalSinceNow: 0.25)
@@ -99,13 +110,13 @@ func run() throws {
     }
     let active = CommandLine.arguments.contains("--active")
     func button(_ title: String) -> AXUIElement? {
-        descendants(window, depth: 14).first { element in
+        firstMatch(window, depth: 14) { element in
             let role = attribute(element, kAXRoleAttribute) as? String
+            guard role == kAXButtonRole || role == kAXDisclosureTriangleRole else { return false }
             let labels = [kAXTitleAttribute, kAXDescriptionAttribute].compactMap {
                 attribute(element, $0) as? String
             }
-            return (role == kAXButtonRole || role == kAXDisclosureTriangleRole)
-                && labels.contains { value in
+            return labels.contains { value in
                     value == title || (title == "Fetch Downloads" && value.hasSuffix(" \(title)"))
                 }
                 && (attribute(element, kAXEnabledAttribute) as? Bool) != false

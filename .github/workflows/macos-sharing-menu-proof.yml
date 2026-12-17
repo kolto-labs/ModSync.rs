@@ -141,9 +141,9 @@ jobs:
           import sys
 
           try:
-              result = subprocess.run([sys.argv[1], "--active", sys.argv[2]], timeout=300)
+              result = subprocess.run([sys.argv[1], "--active", sys.argv[2]], timeout=420)
           except subprocess.TimeoutExpired:
-              print("Native input exceeded 300 seconds", file=sys.stderr)
+              print("Native input exceeded 420 seconds", file=sys.stderr)
               sys.exit(124)
           sys.exit(result.returncode)
           PY
