@@ -110,7 +110,7 @@ impl View {
             || !self.admissions.is_empty()
             || !self.waiting.is_empty()
     }
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub fn snapshot(&self) -> Option<peer_sharing::SharingSnapshot> {
         self.owner
             .as_ref()
