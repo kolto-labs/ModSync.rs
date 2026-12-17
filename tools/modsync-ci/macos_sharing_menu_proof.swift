@@ -40,7 +40,7 @@ func waitFor<T>(_ reason: String, _ read: () throws -> T?) throws -> T {
 
 enum Failure: Error { case denied, timeout(String), coordinates(String), event }
 
-func click(_ element: AXUIElement) throws {
+func hitPoint(_ element: AXUIElement) -> CGPoint? {
     var point = CGPoint.zero
     var size = CGSize.zero
     guard let position = attribute(element, kAXPositionAttribute),
@@ -50,8 +50,13 @@ func click(_ element: AXUIElement) throws {
           AXValueGetValue(position as! AXValue, .cgPoint, &point),
           AXValueGetValue(bounds as! AXValue, .cgSize, &size),
           size.width > 0, size.height > 0
-    else { throw Failure.coordinates(label(element)) }
+    else { return nil }
     point = CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
+    return CGDisplayBounds(CGMainDisplayID()).contains(point) ? point : nil
+}
+
+func click(_ element: AXUIElement) throws {
+    guard let point = hitPoint(element) else { throw Failure.coordinates(label(element)) }
     let source = CGEventSource(stateID: .combinedSessionState)
     guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
           let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
@@ -67,8 +72,10 @@ func run() throws {
     guard AXIsProcessTrusted(), CGPreflightPostEventAccess(), CGPreflightScreenCaptureAccess()
     else { throw Failure.denied }
     let bundleIdentifier = "org.koltolabs.modsync.menu-proof"
+    let expectedPID = CommandLine.arguments.last.flatMap { Int32($0) }
     let target = try waitFor("ModSync PID") {
-        NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
+        if let expectedPID { return NSRunningApplication(processIdentifier: expectedPID) }
+        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleIdentifier).first
     }
     let app = AXUIElementCreateApplication(target.processIdentifier)
     let window = try waitFor("ModSync window") {
@@ -81,6 +88,7 @@ func run() throws {
         descendants(statusBar, depth: 2).first {
             (attribute($0, kAXRoleAttribute) as? String) == kAXMenuBarItemRole
                 && label($0).contains("ModSync")
+                && hitPoint($0) != nil
         }
     }
     let active = CommandLine.arguments.contains("--active")
@@ -125,17 +133,18 @@ func run() throws {
         }
         print("Original archive reached active sharing")
     }
-    let item = try waitFor("ModSync sharing status item", statusItem)
+    _ = try waitFor("visible ModSync sharing status item", statusItem)
     let control = active ? kAXCloseButtonAttribute : kAXMinimizeButtonAttribute
     try click(waitFor("ModSync window control") { node(attribute(window, control)) })
     let _: Bool = try waitFor("ModSync window minimization") {
         (attribute(window, kAXMinimizedAttribute) as? Bool) == true ? true : nil
     }
     print("Minimized the ModSync window")
-    try click(item)
+    try click(waitFor("visible sharing status item after minimization", statusItem))
     func menuItem(_ title: String) -> AXUIElement? {
         descendants(statusBar, depth: 5).first {
-            (attribute($0, kAXRoleAttribute) as? String) == kAXMenuItemRole && label($0).contains(title)
+            (attribute($0, kAXRoleAttribute) as? String) == kAXMenuItemRole
+                && label($0).contains(title) && hitPoint($0) != nil
         }
     }
     let open = try waitFor("Open ModSync item") { menuItem("Open ModSync") }
@@ -160,8 +169,11 @@ func run() throws {
         try choose("Resume sharing")
         let _: Bool = try waitFor("archive sharing after resume") { archiveIsSharing() ? true : nil }
         print("Paused and resumed the active archive from the AppKit menu")
+        try activate("Raw document")
+        _ = try waitFor("raw guide editor") { button("Render current guide") }
         try choose("Quit ModSync")
         try activate("Keep open")
+        _ = try waitFor("quit guard dismissed") { button("Keep open") == nil ? true : nil }
         print("Cancelled guarded Quit while sharing")
         try choose("Quit ModSync")
         try activate("Stop and close")
