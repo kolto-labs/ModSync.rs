@@ -12,6 +12,7 @@ import tarfile
 import threading
 import zipfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 from test_torrent_identity import ROOT, _make_loopback_ca
 
@@ -45,21 +46,72 @@ BODIES = {
     "declared.tar.gz": gzip.compress(payload, mtime=0),
     "broken-ustar.dat": bytes(corrupt_header),
 }
+PINNED = frozenset(BODIES)
+TGA = bytes.fromhex("00000200000000000000000001000100182033ccff")
+TABLE = b"2DA V2.0\n\nvalue\n0 original\n"
+LOOSE = {
+    "loose.tga": ("Copy", "loose.tga", TGA),
+    "loose.2da": ("Move", "loose.2da", TABLE),
+    "rename.2da": ("Rename", "renamed.2da", TABLE),
+}
+BODIES.update({name: body for name, (_, _, body) in LOOSE.items()})
+BODIES.update(
+    {
+        "unreferenced.tga": TGA,
+        "archive-expected.2da": TABLE,
+        "nested-only.tga": TGA,
+        "restricted.tga": TGA,
+        "loose-misnamed.tga": zip_bytes[:-22],
+    }
+)
 
 
 class FixtureServer(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
+        url = urlsplit(self.path)
+        if url.path == "/files/file/4242-archive-and-loose/":
+            self.provider_page(url)
+            return
         key = self.path.removeprefix("/")
         if key not in BODIES:
             self.send_error(404)
             return
-        body = BODIES[key]
+        self.send_body(BODIES[key], "application/octet-stream", key)
+
+    def provider_page(self, url):
+        query = parse_qs(url.query)
+        files = {
+            "11": ("companion.zip", zip_bytes),
+            "12": ("loose.tga", TGA),
+            "13": ("sample.tga", TGA),
+        }
+        if release := query.get("r"):
+            name, body = files[release[0]]
+            self.send_body(body, "application/octet-stream", name)
+        elif "csrfKey" in query:
+            links = "".join(
+                f'<a href="{url.path}?do=download&amp;r={release}" data-action="download">Download</a>'
+                for release in files
+            )
+            self.send_body(f"<html><body>{links}</body></html>".encode(), "text/html")
+        else:
+            self.send_body(
+                b'<html><body><input type="hidden" name="csrfKey" value="fixture_1"></body></html>',
+                "text/html",
+            )
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def send_body(self, body, content_type, name=None):
         self.send_response(200)
-        self.send_header("Content-Type", "application/octet-stream")
-        self.send_header("Content-Disposition", f'attachment; filename="{key}"')
+        self.send_header("Content-Type", content_type)
+        if name is not None:
+            self.send_header("Content-Disposition", f'attachment; filename="{name}"')
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != "HEAD":
+            self.wfile.write(body)
 
     def log_message(self, *_):
         pass
@@ -84,8 +136,12 @@ def sha(content):
     return hashlib.sha256(content).hexdigest()
 
 
-def guide(work, name, url, instructions):
+def guide(work, name, url, instructions, *, pinned=True, name_by_registry=True):
     path = work / "guide.json"
+    # Exercise both a registry filename and one revealed by Content-Disposition.
+    entry = {"Files": {name: True}} if name_by_registry else {}
+    if pinned:
+        entry["ContentHashSHA256"] = sha(BODIES[name])
     path.write_text(
         json.dumps(
             {
@@ -94,12 +150,7 @@ def guide(work, name, url, instructions):
                         "Guid": "9e6f7e1d-cb01-43b1-b140-7e2f60ea04c0",
                         "Name": "Archive content fixture",
                         "IsSelected": True,
-                        "ResourceRegistry": {
-                            url: {
-                                "Files": {name: True},
-                                "ContentHashSHA256": sha(BODIES[name]),
-                            }
-                        },
+                        "ResourceRegistry": {url: entry},
                         "Instructions": instructions,
                     }
                 ]
@@ -107,6 +158,41 @@ def guide(work, name, url, instructions):
         )
     )
     return path
+
+
+def copy(source, action="Copy"):
+    return {
+        "Action": action,
+        "Source": [f"<<modDirectory>>/{source}"],
+        "Destination": "<<gameDirectory>>/override",
+    }
+
+
+def loose_instructions(name):
+    if name == "unreferenced.tga":
+        return []
+    if name == "archive-expected.2da":
+        return [
+            copy(name),
+            {"Action": "Extract", "Source": ["<<modDirectory>>/archive-*.2da"]},
+        ]
+    if name == "nested-only.tga":
+        return [copy(f"extracted/{name}")]
+    if name == "restricted.tga":
+        return [dict(copy(name), Dependencies=["337e22db-3932-4d97-a880-7976a3ba47d7"])]
+    if name in LOOSE:
+        action, final, _ = LOOSE[name]
+        if action == "Rename":
+            return [
+                {
+                    "Action": action,
+                    "Source": [f"<<modDirectory>>/{name}"],
+                    "Destination": final,
+                },
+                copy(final),
+            ]
+        return [copy(name, action)]
+    return [copy(name)]
 
 
 def tree(root):
@@ -132,23 +218,33 @@ def verify(binary, kq, evidence):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     results = {}
     try:
-        positives = (
+        archive_positives = (
             "plain.bin.gz",
             "scene.cache",
             "outer.gz",
             "ordinary.dat",
             "good.rar",
         )
+        positives = (*archive_positives, *LOOSE)
         for n, name in enumerate(BODIES):
             work = evidence / f"case-{n}"
             work.mkdir(mode=0o700)
             mods = work / "mods"
             mods.mkdir()
             url = f"https://127.0.0.1:{server.server_port}/{name}"
+            pinned = name in PINNED
+            instructions = [] if pinned else loose_instructions(name)
             args = [
                 "fetch-downloads",
                 "--input",
-                guide(work, name, url, []),
+                guide(
+                    work,
+                    name,
+                    url,
+                    instructions,
+                    pinned=pinned,
+                    name_by_registry=name != "rename.2da",
+                ),
                 "--source-dir",
                 mods,
                 "--settings-dir",
@@ -179,36 +275,46 @@ def verify(binary, kq, evidence):
             first = tree(mods)
             run(binary, *args)
             assert first == tree(mods)
+            if not pinned:
+                wrong = b"Different local bytes.\n"
+                (mods / name).write_bytes(wrong)
+                run(binary, *args, expected=None)
+                assert (mods / name).read_bytes() == wrong
+                (mods / name).write_bytes(BODIES[name])
             if name in {"ordinary.dat", "good.rar"}:
                 continue
             for game in ("k1", "k2"):
                 game_root = work / game
+                install_mods = mods
                 subprocess.run(
                     [str(kq), "init-game", "--game", game, "--output", str(game_root)],
                     check=True,
                     capture_output=True,
                 )
-                nested = Path(name).stem
-                member = "plain.bin" if name == "plain.bin.gz" else "member.bin"
-                instructions = [
-                    {"Action": "Extract", "Source": [f"<<modDirectory>>/{name}"]},
-                    {
-                        "Action": "Copy",
-                        "Source": [f"<<modDirectory>>/{nested}/{member}"],
-                        "Destination": "<<gameDirectory>>/override",
-                    },
-                ]
-                expected = payload if name == "plain.bin.gz" else payload_member
+                if pinned:
+                    nested = Path(name).stem
+                    member = "plain.bin" if name == "plain.bin.gz" else "member.bin"
+                    instructions = [
+                        {"Action": "Extract", "Source": [f"<<modDirectory>>/{name}"]},
+                        copy(f"{nested}/{member}"),
+                    ]
+                    expected = payload if name == "plain.bin.gz" else payload_member
+                else:
+                    _, member, expected = LOOSE[name]
+                    # Move and Rename consume their acquired source during install.
+                    install_mods = work / f"{game}-mods"
+                    install_mods.mkdir()
+                    (install_mods / name).write_bytes((mods / name).read_bytes())
                 before = tree(game_root)
                 installed = run(
                     binary,
                     "install",
                     "--input",
-                    guide(work, name, url, instructions),
+                    guide(work, name, url, instructions, pinned=pinned),
                     "--game-dir",
                     game_root,
                     "--source-dir",
-                    mods,
+                    install_mods,
                     "--settings-dir",
                     settings,
                     "--scratch-dir",
@@ -220,13 +326,54 @@ def verify(binary, kq, evidence):
                     installed.stdout + installed.stderr
                 )
                 after = tree(game_root)
-                copy = game_root / "override" / member
-                assert copy.read_bytes() == expected
+                installed_member = game_root / "override" / member
+                assert installed_member.read_bytes() == expected
                 assert after == {**before, f"override/{member}": sha(expected)}
                 results[name][game] = {
                     "installed_bytes": len(expected),
                     "sha256": sha(expected),
                 }
+        provider_work = evidence / "provider-mixed-page"
+        provider_work.mkdir()
+        provider_mods = provider_work / "mods"
+        provider_mods.mkdir()
+        provider_guide = guide(
+            provider_work,
+            "loose.tga",
+            "https://deadlystream.com/files/file/4242-archive-and-loose/",
+            [
+                copy("loose.tga"),
+                {"Action": "Extract", "Source": ["<<modDirectory>>/companion.zip"]},
+            ],
+            pinned=False,
+            name_by_registry=False,
+        )
+        fetched = run(
+            binary,
+            "fetch-downloads",
+            "--input",
+            provider_guide,
+            "--source-dir",
+            provider_mods,
+            "--settings-dir",
+            settings,
+            "--scratch-dir",
+            scratch,
+            "--extra-ca-file",
+            ca,
+            "--deadlystream-base",
+            f"https://127.0.0.1:{server.server_port}",
+            "--peer-mode",
+            "off",
+            "--workers",
+            "1",
+            "--non-interactive",
+        )
+        (provider_work / "fetch.log").write_text(fetched.stdout + fetched.stderr)
+        assert (provider_mods / "loose.tga").read_bytes() == TGA
+        assert (provider_mods / "companion.zip").read_bytes() == zip_bytes
+        assert not (provider_mods / "sample.tga").exists()
+        results["provider-mixed-page"] = {"picked": ["companion.zip", "loose.tga"]}
     finally:
         server.shutdown()
         server.server_close()

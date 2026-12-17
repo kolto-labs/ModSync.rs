@@ -291,7 +291,8 @@ pub fn plan_with_cancel(
     cancelled: &AtomicBool,
 ) -> Result<AcquisitionPlan> {
     let mut filename_selection =
-        download_plan::SelectionContext::new(Some(&options.source_dir), cancelled)?;
+        download_plan::SelectionContext::new(Some(&options.source_dir), cancelled)?
+            .with_guide(guide)?;
     let mut result = AcquisitionPlan {
         source_dir: options.source_dir.clone(),
         peer_mode: options.peer_mode,
@@ -665,7 +666,7 @@ fn bare_deadlystream_page(target: &ArchiveTarget) -> Option<&str> {
     })
 }
 
-/// Expands one bare DeadlyStream page target into one named target per selected archive
+/// Expands one bare DeadlyStream page target into one named target per selected file
 /// its page offers, as `expand_nexus_page` does. Each named target keeps the page as its
 /// Origin, which `run` reads again to reach that archive, since links and cookies belong
 /// to one session. `Err` leaves the target as planned.
@@ -694,25 +695,28 @@ fn expand_deadlystream_page(
         .map(|file| file.name.clone())
         .filter(|name| resolution_allows(options.resolution, name))
         .collect();
-    let selected = filename_selection.select(component, &target.registry_url, &names)?;
-    // Every download must verify as an archive before it is published, so a loose file
-    // the page also offers (`Readme.rtf`, a sample `N_DarthMalak01.tga`) can only fail
-    // after downloading and would mark the mod failed although its archive arrived.
-    // When the page offers an archive too, plan only the archives and name the rest.
-    let (archives, loose): (Vec<String>, Vec<String>) =
-        selected.into_iter().partition(|name| archive_name(name));
-    let selected = if archives.is_empty() {
-        loose
-    } else {
-        if !loose.is_empty() {
+    let mut selected = filename_selection.select(component, &target.registry_url, &names)?;
+    // An incidental readme or sample alongside a mod archive should not
+    // cause the component download to fail. Keep loose files the guide uses.
+    if selected.iter().any(|name| archive_name(name)) {
+        let mut skipped = Vec::new();
+        selected.retain(|name| {
+            let keep = archive_name(name)
+                || filename_selection.requires_archive(name)
+                || filename_selection.allows_loose(component, name);
+            if !keep {
+                skipped.push(name.clone());
+            }
+            keep
+        });
+        if !skipped.is_empty() {
             result.warnings.push(format!(
-                "{}: skipped {} on this DeadlyStream page; only archives are downloaded",
+                "{}: skipped loose files without a guide file action: {}",
                 diagnostic_resource(&target.registry_url),
-                loose.join(", ")
+                skipped.join(", ")
             ));
         }
-        archives
-    };
+    }
     if selected.is_empty() {
         // As `plan` drops named files the component's Extract patterns do not need.
         result.warnings.push(format!(
@@ -1009,7 +1013,8 @@ pub fn discover_observed(
         .collect();
 
     let mut filename_selection =
-        download_plan::SelectionContext::new(Some(&plan.source_dir), cancelled)?;
+        download_plan::SelectionContext::new(Some(&plan.source_dir), cancelled)?
+            .with_guide(guide)?;
     let mut result = AcquisitionPlan {
         targets: Vec::new(),
         ..plan.clone()
@@ -1274,6 +1279,7 @@ struct RunContext<'a> {
     plan: &'a AcquisitionPlan,
     settings: &'a RunSettings,
     guide: Option<&'a Guide>,
+    loose_sources: download_plan::LooseSources,
     cancelled: &'a AtomicBool,
     events: mpsc::Sender<AcquisitionEvent>,
     nexus: Option<Mutex<NexusClient>>,
@@ -1598,11 +1604,16 @@ fn run_guarded(
         _ => None,
     };
     let (events, receiver) = mpsc::channel();
+    let loose_sources = guide
+        .map(|guide| download_plan::LooseSources::from_guide(guide, cancelled))
+        .transpose()?
+        .unwrap_or_default();
     let context = RunContext {
         loopback_ca,
         plan,
         settings,
         guide,
+        loose_sources,
         cancelled,
         events,
         nexus,
@@ -1767,12 +1778,29 @@ fn shared_outcome(
             .as_deref()
             .zip(result.sha256.as_deref())
             .is_some_and(|(expected, actual)| !expected.eq_ignore_ascii_case(actual));
-    let outcome = if mismatch {
+    let mut error = mismatch.then(|| {
+        format!(
+            "SHA-256 mismatch: the shared download {} does not match this component's ContentHashSHA256",
+            result.path.as_deref().unwrap_or(Path::new("")).display()
+        )
+    });
+    if error.is_none()
+        && result.status == TargetStatus::Completed
+        && target.expected_sha256.is_none()
+        && let Some(path) = &result.path
+        && let Some(owner) = context.plan.targets.get(result.target_index)
+        && context.loose_sources.allows(&owner.component_guid, path)
+        && !context.loose_sources.allows(&target.component_guid, path)
+        && let Err(cause) =
+            archive::verify(path, path, &context.settings.archive, context.cancelled)
+    {
+        error = Some(format!(
+            "The shared download failed archive verification: {cause:#}"
+        ));
+    }
+    let outcome = if let Some(error) = error {
         TargetOutcome {
-            error: Some(format!(
-                "SHA-256 mismatch: the shared download {} does not match this component's ContentHashSHA256",
-                result.path.as_deref().unwrap_or(Path::new("")).display()
-            )),
+            error: Some(error),
             shared_with,
             ..outcome(index, target, TargetStatus::Failed)
         }
@@ -2188,7 +2216,8 @@ fn adopt_present(
     archive::verify_acquired(
         path,
         path,
-        target.expected_sha256.is_some(),
+        target.expected_sha256.is_some()
+            || context.loose_sources.allows(&target.component_guid, path),
         &context.settings.archive,
         context.cancelled,
     )
@@ -3046,19 +3075,24 @@ fn origin_once(
             phase,
         });
     };
+    let allows_loose = |path: &Path| context.loose_sources.allows(&target.component_guid, path);
+    let verification = download::Verification {
+        sha256: target.expected_sha256.as_deref(),
+        allows_loose: Some(&allows_loose),
+    };
     let fetched = match &mega_node {
-        Some(node) => mega::transfer(
+        Some(node) => mega::transfer_with_verification(
             node,
             destination,
-            target.expected_sha256.as_deref(),
+            verification,
             cancelled,
             &context.settings.archive,
             &mut progress,
         ),
-        None => download::fetch_to_with_context(
+        None => download::fetch_to_with_verification(
             &fetch_url,
             destination,
-            target.expected_sha256.as_deref(),
+            verification,
             cancelled,
             &context.settings.archive,
             &mut progress,
