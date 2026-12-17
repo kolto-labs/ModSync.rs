@@ -65,8 +65,11 @@ A survey of patch configurations in the cached ZIP archives found
 One shared selector, row 10 and the `impactscript` column in
 `spells.2da`, passed through both CLI patcher backends using original
 fixture data. This checks column and row selection and preservation of
-other cells. Patches that look up existing values or cross-table
-references still require authored data for those dependencies.
+other cells. The [authored cell preview](https://github.com/kolto-labs/kotor-mcp/pull/108)
+also exercises value lookup and two cross-table dependencies with original
+data. Both patchers passed a row index from `heads.2da` to
+`appearance.2da` in K1 and from `appearance.2da` to `portraits.2da`
+in K2. Each guide dependency still needs its own authored inputs.
 
 The [capsule preview](https://github.com/kolto-labs/kotor-mcp/pull/95)
 writes original game data inside named RIMs. Both patchers used generated
@@ -74,6 +77,14 @@ RIM members to create a destination MOD and apply an edit in each game.
 Use that route to exercise a patch that starts with a stock-named module
 archive. An actual guide still needs the fields, references and assets that
 its selected mods expect.
+
+The [script fixture preview](https://github.com/kolto-labs/kotor-mcp/pull/110)
+generates return-only NCS and comment-only NSS entries in those archives
+and in KEY/BIF. In both games, both patchers replaced an NCS inside a
+generated module archive while preserving every other member and game
+file. This covers locating and replacing scripts. Source compilation
+against stock declarations and retail script behavior require authored
+inputs.
 
 The [KEY/BIF preview](https://github.com/kolto-labs/kotor-mcp/pull/100)
 also indexes original 2DA data in the generated BIF. A changes file that
