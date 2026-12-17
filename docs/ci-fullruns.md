@@ -22,6 +22,34 @@ also require stock modules, stock table rows and talk-table entries, or a
 specific retail executable. Those inputs belong to the retail qualification
 workflow.
 
+### Where the generated roots can substitute for retail inputs
+
+Sky Study provides both Odyssey editions with original data. Use it to
+exercise installer operations that can point at an original archive, table,
+module, or file. A template pass proves the operations and backends in the
+template guide against those inputs.
+
+The full retail profiles impose additional prerequisites. The K1 widescreen
+executable stages read `swkotor.exe` and check specific bytes. The K2
+`steam-windows-source-3cfd-v1` preparation binding checks the SHA-256 of
+`swkotor2.exe`. The generated roots have neither executable. Supplying
+an alternate engine for Sky Study playability does not satisfy those
+byte-level contracts.
+
+With the pinned generator, a read-only `kq ls --no-cache --loaded` inventory
+found one module name in each generated root, `study`. The audited clean
+retail baselines had 117 K1 and 82 K2 module names in their loaded resource
+entries. Neither set intersected its generated counterpart. The counts
+describe baseline inventories. Individual guide steps can also create
+modules or other resources during installation.
+
+In an isolated preparation probe, ModSync validated the bound K2 retail
+recipe with the generated root mounted read-only and an empty archive
+directory. The command returned `Missing K2 Steam executable` and every
+game file kept its pre-run hash. This probe isolates the executable check.
+Archive availability, selected patcher targets, and complete guide coverage
+still need the retail run.
+
 ## Retail guides
 
 Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
