@@ -6,7 +6,7 @@ Every workflow in `.github/workflows`, what starts it, and what each job does in
 
 | Workflow | File | Started by | Purpose |
 | --- | --- | --- | --- |
-| ModSync CI | `ci.yml` | pull request, manual run | Runs tooling and Rust checks and compares both application routes and patchers on the original K1/K2 templates. |
+| ModSync CI | `modsync-ci.yml` | pull request, manual run | Runs tooling and Rust checks and compares both application routes and patchers on the original K1/K2 templates. |
 | Retail guide parity | `fullrun.yml` | manual run | Acquires verified archives and compares retail installs on a dedicated runner with local game roots. |
 | Exact-head production application builds | `production-build.yml` | called by `fullrun.yml`, manual run | Builds the CLI and GUI release binaries from the exact commit under test in a clean environment. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |

@@ -2,7 +2,7 @@
 
 ## Pull requests
 
-**ModSync CI** (`ci.yml`) checks the exact PR head. Same-repository PRs
+**ModSync CI** (`modsync-ci.yml`) checks the exact PR head. Same-repository PRs
 run both original Odyssey templates. Each game job generates fresh roots
 with the pinned `kq` revision and runs four installations: CLI and desktop
 with OdyPatcher and HoloPatcher. Each installation has its own work directory

@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 class WorkflowGraph(unittest.TestCase):
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
-        self.assertEqual(files, {"ci.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
+        self.assertEqual(files, {"modsync-ci.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
 
     def test_every_local_workflow_action_and_python_entrypoint_exists(self):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
@@ -130,7 +130,7 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(planned["engine_repository"], "example-org/ModSync.rs")
         self.assertEqual(planned["guide_repository"], "example-org/mod-builds")
     def test_event_defaults_bind_pr_and_manual_check_heads(self):
-        main = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        main = yaml.load((ROOT / ".github/workflows/modsync-ci.yml").read_text(), Loader=yaml.BaseLoader)
         step = next(s for s in main["jobs"]["plan"]["steps"] if s.get("id") == "request")
         defaults = json.loads(main["env"]["FULLRUN_DEFAULTS"])
         self.assertEqual(defaults["pull_request"], "full")
@@ -200,7 +200,7 @@ class WorkflowGraph(unittest.TestCase):
                                   event="pull_request", trusted_pull_request=False)
 
     def test_pr_ci_excludes_retail_jobs_and_duplicate_pushes(self):
-        ci = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        ci = yaml.load((ROOT / ".github/workflows/modsync-ci.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(ci["on"]), {"pull_request", "workflow_dispatch"})
         self.assertEqual(ci["on"]["workflow_dispatch"]["inputs"]["operation"]["options"], ["template", "check"])
         self.assertEqual(ci["concurrency"]["cancel-in-progress"], "true")
@@ -278,13 +278,13 @@ class WorkflowGraph(unittest.TestCase):
         self.assertIn("steps.seal.outputs.retained == 'true'", upload["if"])
         self.assertEqual(upload["with"]["path"], "${{ steps.seal.outputs.path }}")
     def test_no_test_target_compilation_was_added_to_fullrun_workflows(self):
-        for name in ("ci.yml", "fullrun.yml", "production-build.yml"):
+        for name in ("modsync-ci.yml", "fullrun.yml", "production-build.yml"):
             path = ROOT / ".github/workflows" / name
             text = path.read_text()
             self.assertNotRegex(text, r"cargo(?: \+\S+)? (?:test|nextest)\b|--all-targets")
 
     def test_lint_omits_unused_gui_debug_build_and_keeps_validator_and_clippy_gates(self):
-        main = yaml.load((ROOT / ".github/workflows/ci.yml").read_text(), Loader=yaml.BaseLoader)
+        main = yaml.load((ROOT / ".github/workflows/modsync-ci.yml").read_text(), Loader=yaml.BaseLoader)
         runs = [step.get("run", "").strip() for step in main["jobs"]["lint"]["steps"] if "run" in step]
         self.assertIn("cargo build --locked --no-default-features --lib --bin modsync", runs)
         self.assertNotIn("cargo build --locked --lib --bin modsync", runs)
