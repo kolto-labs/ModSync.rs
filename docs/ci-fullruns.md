@@ -21,12 +21,16 @@ local character exports, and all source file contents are excluded. The
 receipt records the SHA-256 of the inventory used to generate each root.
 
 The template guide exercises archive extraction, copy and move instructions,
-a 2DA cell edit, and an area GFF edit inside a module archive. Exact file
-manifests bound the allowed changes. The roots supply the original
-`study` module and its own tables, scripts, and assets. Retail guides can
-also require stock modules, stock table rows and talk-table entries, or a
-specific retail executable. Those inputs belong to the retail qualification
-workflow.
+an area edit inside the original `study` module, and a camera 2DA edit.
+A generated module supplies room, instance, and dialogue lists with
+original data so the same guide can edit specific indices and replace
+an NCS member. The guide appends text to the talk table and uses that
+string reference in a 2DA read from a generated BIF. The comparison
+requires every other file and module member to stay unchanged.
+
+The fixture uses authored names and values for these patch targets.
+Retail guides can depend on specific stock behavior or executable bytes.
+The retail qualification workflow verifies those inputs separately.
 
 ## Retail guides
 

@@ -3,9 +3,11 @@
 import argparse
 import hashlib
 import json
+import struct
 import subprocess
 import sys
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 TABLE = "camerastyle.2da"
@@ -13,6 +15,16 @@ MODULE = "modules/study.mod"
 AREA = "atrium.are"
 AREA_COMMENT = "Sky Study patched area"
 ARCHIVE = "sky-study"
+FIXTURE_MODULE = "modules/fixture_scope.mod"
+FIXTURE_BIF = "data/fixture_scope.bif"
+FIXTURE_TABLE = "fixture_strings.2da"
+FIXTURE_SCRIPT = "fixture_hook.ncs"
+FIXTURE_ARE = "fixture_area.are"
+FIXTURE_GIT = "fixture_area.git"
+FIXTURE_DLG = "fixture_talk.dlg"
+FIXTURE_LINE = b"An original patch caption."
+TLK_HEADER = struct.Struct("<8sIII")
+TLK_RECORD = struct.Struct("<I16sIIIII")
 NOTICES = (
     ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
     ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
@@ -23,12 +35,12 @@ InstallerMode=1
 PlaintextLog=1
 
 [TLKList]
-
+{{tlk}}
 [InstallList]
-
+{{install}}
 [2DAList]
 Table0=camerastyle.2da
-
+{{tables}}
 [camerastyle.2da]
 ChangeRow0=study_camera
 
@@ -38,15 +50,211 @@ distance=7
 
 [GFFList]
 File0={AREA}
-
+{{gff}}
 [{AREA}]
 !Destination=modules\study.mod
 Comments={AREA_COMMENT}
 
-[CompileList]
+{{sections}}[CompileList]
 
 [SSFList]
 """
+
+
+STRUCTURED_SECTIONS = {
+    "tlk": "StrRef7=0\n",
+    "install": r"Install_folder0=modules\fixture_scope.mod" + "\n",
+    "tables": f"Table1={FIXTURE_TABLE}\n",
+    "gff": f"File1={FIXTURE_ARE}\nFile2={FIXTURE_GIT}\nFile3={FIXTURE_DLG}\n",
+    "sections": rf"""[Install_folder0]
+Replace0={FIXTURE_SCRIPT}
+
+[{FIXTURE_TABLE}]
+!ReplaceFile=1
+ChangeRow0=fixture_caption
+
+[fixture_caption]
+LabelIndex=fixture_caption
+strref=StrRef7
+
+[{FIXTURE_ARE}]
+!Destination=modules\fixture_scope.mod
+Rooms\1\EnvAudio=7
+Rooms\1\AmbientScale=0.5
+
+[{FIXTURE_GIT}]
+!Destination=modules\fixture_scope.mod
+Placeable List\1\TemplateResRef=fixture_second
+
+[{FIXTURE_DLG}]
+!Destination=modules\fixture_scope.mod
+EntryList\1\RepliesList\0\IsChild=0
+ReplyList\1\EntriesList\0\Active=fixture_guard
+
+""",
+}
+
+
+@dataclass
+class StructuredPatch:
+    members: dict[str, bytes]
+    module_before: dict[str, str]
+    documents: dict[str, dict]
+    table: list[dict]
+    tlk: bytes
+
+
+def overlay_fixture(layout: dict, game: str) -> None:
+    """Add original patch targets to the public names-only filename layout."""
+    layout["files"].extend([FIXTURE_MODULE, FIXTURE_BIF])
+    additions = {
+        "capsule_members": {
+            FIXTURE_MODULE: [
+                "module.ifo", FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG, FIXTURE_SCRIPT,
+                "fixture_crate.utp", "fixture_second.utp",
+            ],
+        },
+        "capsule_area_rooms": {
+            FIXTURE_MODULE: {FIXTURE_ARE: ["fixture_room_b", "fixture_room_a"]},
+        },
+        "capsule_git_instances": {
+            FIXTURE_MODULE: {FIXTURE_GIT: {"placeables": ["fixture_crate", "fixture_crate"]}},
+        },
+        "capsule_dialogues": {
+            FIXTURE_MODULE: {FIXTURE_DLG: {
+                "starts": [1, 0],
+                "entries": [[{"index": 1}], [{"index": 0, "is_child": True}]],
+                "replies": [[], [{"index": 1}]],
+            }},
+        },
+        "bif_members": {FIXTURE_BIF: [FIXTURE_TABLE]},
+        "bif_table_shapes": {FIXTURE_TABLE: {
+            "columns": ["label", "strref"],
+            "row_labels": ["0", "1"],
+            "cells": [
+                {"row": 0, "column": "label", "value": "fixture_control"},
+                {"row": 1, "column": "label", "value": "fixture_caption"},
+                {"row": 1, "column": "strref", "value": "42"},
+            ],
+        }},
+    }
+    for key, records in additions.items():
+        existing = layout.setdefault(key, {})
+        if existing.keys() & records.keys():
+            raise ValueError(f"filename layout contains a conflicting {key} fixture")
+        existing.update(records)
+    if "dialog_tlk" in layout:
+        raise ValueError("filename layout already specifies a talk table")
+    layout["dialog_tlk"] = {
+        "entry_count": {"k1": 49265, "k2": 136487}[game],
+        "entries": [{"strref": 42, "text": "An original fixture caption."}],
+    }
+
+
+def append_tlk(baseline: bytes, text: bytes) -> tuple[int, bytes]:
+    """Construct the expected TLK bytes without running either patch backend."""
+    signature, language, count, text_start = TLK_HEADER.unpack_from(baseline)
+    if (signature != b"TLK V3.0" or text_start != TLK_HEADER.size + count * TLK_RECORD.size
+            or text_start > len(baseline)):
+        raise ValueError("unexpected generated TLK header")
+    row = TLK_RECORD.pack(1, b"", 0, 0, len(baseline) - text_start, len(text), 0)
+    return count, (
+        TLK_HEADER.pack(signature, language, count + 1, text_start + TLK_RECORD.size)
+        + baseline[TLK_HEADER.size:text_start] + row + baseline[text_start:] + text
+    )
+
+
+def normalize_empty_tlk_offsets(data: bytes) -> bytes:
+    """Patcher serializers may record a cursor on entries with no text."""
+    _, _, count, text_start = TLK_HEADER.unpack_from(data)
+    if text_start != TLK_HEADER.size + count * TLK_RECORD.size or text_start > len(data):
+        raise ValueError("unexpected installed TLK table extent")
+    normalized = bytearray(data)
+    for record in range(TLK_HEADER.size, text_start, TLK_RECORD.size):
+        offset, length = struct.unpack_from("<II", data, record + 28)
+        if offset + length > len(data) - text_start:
+            raise ValueError("invalid text range in installed TLK")
+        if length == 0:
+            struct.pack_into("<I", normalized, record + 28, 0)
+    return bytes(normalized)
+
+
+def field(fields: list[dict], name: str) -> dict:
+    return next(item for item in fields if item["label"] == name)
+
+
+def set_field(fields: list[dict], name: str, kind: str, old, new) -> None:
+    target = field(fields, name)
+    if target != {"label": name, "type": kind, "value": old}:
+        raise ValueError(f"unexpected input value for fixture field {name}")
+    target["value"] = new
+
+
+def prepare_structured(kq: Path, work: Path, game: Path, study: Path) -> StructuredPatch:
+    module = work / "before-fixture-module"
+    unpack_module(kq, game / FIXTURE_MODULE, module)
+    before = game_manifest(module)
+    are, git, dlg = (area_document(kq, module / name) for name in (FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG))
+    rooms = field(are["fields"], "Rooms")["value"]
+    if [field(room["fields"], "RoomName")["value"] for room in rooms] != ["fixture_room_b", "fixture_room_a"]:
+        raise ValueError("unexpected fixture room order")
+    set_field(rooms[1]["fields"], "EnvAudio", "Int", 0, 7)
+    set_field(rooms[1]["fields"], "AmbientScale", "Float", 1.0, 0.5)
+    placeables = field(git["fields"], "Placeable List")["value"]
+    if len(placeables) != 2:
+        raise ValueError("expected two placeables with the same template")
+    set_field(placeables[1]["fields"], "TemplateResRef", "ResRef", "fixture_crate", "fixture_second")
+    entries = field(dlg["fields"], "EntryList")["value"]
+    replies = field(dlg["fields"], "ReplyList")["value"]
+    set_field(field(entries[1]["fields"], "RepliesList")["value"][0]["fields"], "IsChild", "Byte", 1, 0)
+    set_field(field(replies[1]["fields"], "EntriesList")["value"][0]["fields"], "Active", "ResRef", "", "fixture_guard")
+
+    first_new_index, expected_tlk = append_tlk((game / "dialog.tlk").read_bytes(), FIXTURE_LINE)
+    _, source_tlk = append_tlk(TLK_HEADER.pack(b"TLK V3.0", 0, 0, TLK_HEADER.size), FIXTURE_LINE)
+    get_table = [kq, "--no-cache", "--install", game, "cat", FIXTURE_TABLE]
+    table = json.loads(subprocess.check_output(get_table, text=True))
+    if table["source"] != "chitin" or table["content"][1]["strref"] != "42":
+        raise ValueError("expected the original fixture caption in the generated BIF")
+    rows = table["content"]
+    rows[1]["strref"] = str(first_new_index)
+    return StructuredPatch(
+        members={
+            **{name: (module / name).read_bytes() for name in (FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG)},
+            FIXTURE_SCRIPT: (study / "study_cross.ncs").read_bytes(),
+            "append.tlk": source_tlk,
+            FIXTURE_TABLE: subprocess.check_output([*get_table, "--raw"]),
+        },
+        module_before=before,
+        documents={FIXTURE_ARE: are, FIXTURE_GIT: git, FIXTURE_DLG: dlg},
+        table=rows,
+        tlk=expected_tlk,
+    )
+
+
+def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) -> dict[str, str]:
+    path = game / FIXTURE_MODULE
+    after = work / "after-fixture-module"
+    unpack_module(kq, path, after)
+    for name, expected in patch.documents.items():
+        if area_document(kq, after / name) != expected:
+            raise ValueError(f"unexpected installed fields in {name}")
+    if (after / FIXTURE_SCRIPT).read_bytes() != patch.members[FIXTURE_SCRIPT]:
+        raise ValueError("fixture script replacement did not land in the module")
+    if game_manifest(after) != {
+        **patch.module_before,
+        **{name: digest(after / name) for name in (*patch.documents, FIXTURE_SCRIPT)},
+    }:
+        raise ValueError("unexpected member changes in the fixture module")
+    tlk = game / "dialog.tlk"
+    if normalize_empty_tlk_offsets(tlk.read_bytes()) != patch.tlk:
+        raise ValueError("unexpected changes to existing talk-table records or the appended text")
+    table = json.loads(subprocess.check_output(
+        [kq, "--no-cache", "--install", game, "cat", FIXTURE_TABLE], text=True
+    ))
+    table_path = "override/" + FIXTURE_TABLE
+    if table["path"] != table_path or table["content"] != patch.table:
+        raise ValueError("fixture table did not receive the appended string reference")
+    return {FIXTURE_MODULE: digest(path), table_path: digest(game / table_path), "dialog.tlk": digest(tlk)}
 
 
 def digest(path: Path) -> str:
@@ -68,14 +276,16 @@ def game_manifest(game: Path) -> dict[str, str]:
     }
 
 
-def make_mod(work: Path, original_area: bytes) -> tuple[Path, Path]:
+def make_mod(work: Path, original_area: bytes, structured: StructuredPatch | None) -> tuple[Path, Path]:
     mods = work / "mods"
     mods.mkdir()
     archive = mods / (ARCHIVE + ".zip")
+    sections = STRUCTURED_SECTIONS if structured else dict.fromkeys(STRUCTURED_SECTIONS, "")
     members = {
-        "tslpatchdata/changes.ini": CHANGES.encode("ascii"),
+        "tslpatchdata/changes.ini": CHANGES.format_map(sections).encode("ascii"),
         "tslpatchdata/" + AREA: original_area,
         **{"notices/" + name: data for _, name, data in NOTICES},
+        **({"tslpatchdata/" + name: data for name, data in structured.members.items()} if structured else {}),
     }
     # Fix ZIP timestamps and permissions so the same source produces the same archive.
     with zipfile.ZipFile(archive, "x") as bundle:
@@ -92,7 +302,7 @@ def make_mod(work: Path, original_area: bytes) -> tuple[Path, Path]:
             "thisMod": [
                 {
                     "Guid": "9e6f7e1d-cb01-43b1-b140-7e2f60ea04c0",
-                    "Name": "Sky Study camera and area",
+                    "Name": "Sky Study fixture guide" if structured else "Sky Study camera and area",
                     "IsSelected": True,
                     "Instructions": [
                         {
@@ -239,7 +449,12 @@ def install(args: argparse.Namespace) -> None:
     layout_sha256 = None
     if args.layout is not None:
         layout = work / "fixture-layout.json"
-        layout.write_bytes(args.layout.read_bytes())
+        if args.structured_fixture:
+            source = json.loads(args.layout.read_text(encoding="utf-8"))
+            overlay_fixture(source, args.game)
+            save_json(layout, source)
+        else:
+            layout.write_bytes(args.layout.read_bytes())
         layout_sha256 = digest(layout)
         command += ["--layout", layout]
     generated = json.loads(subprocess.check_output(command, text=True))
@@ -269,7 +484,8 @@ def install(args: argparse.Namespace) -> None:
     if comments != [{"label": "Comments", "type": "ExoString", "value": ""}]:
         raise ValueError("expected an empty Comments field in the original area")
     comments[0]["value"] = AREA_COMMENT
-    guide, archive = make_mod(work, (before_module / AREA).read_bytes())
+    structured = prepare_structured(args.kq, work, game, before_module) if args.structured_fixture else None
+    guide, archive = make_mod(work, (before_module / AREA).read_bytes(), structured)
     log = work / "install.log"
     desktop_receipt = None
     if args.mode == "gui":
@@ -279,12 +495,16 @@ def install(args: argparse.Namespace) -> None:
         transcript = install_cli(args, work, game, guide, archive, log)
     if "Patcher install log " not in transcript:
         raise ValueError(f"no completed Patcher instruction in {log}")
+    operation_count = 8 if structured else 2
     if args.patcher_engine == "ody-patcher":
-        completion = "Built-in OdyPatcher: 2 configured, 2 completed, 0 skipped, 0 failed; 0 warnings, 0 errors"
+        completion = (
+            f"Built-in OdyPatcher: {operation_count} configured, {operation_count} completed, "
+            "0 skipped, 0 failed; 0 warnings, 0 errors"
+        )
     else:
         completion = (
-            "[Result] action=install status=success exit_code=0 configured=2 "
-            "completed=2 skipped=0 failed=0 warnings=0 errors=0"
+            f"[Result] action=install status=success exit_code=0 configured={operation_count} "
+            f"completed={operation_count} skipped=0 failed=0 warnings=0 errors=0"
         )
     if completion not in transcript:
         raise ValueError(f"unexpected patcher execution in {log}")
@@ -309,22 +529,24 @@ def install(args: argparse.Namespace) -> None:
             raise ValueError(f"{action} installed unexpected bytes for {name}")
         if extracted.is_file() != (action == "Copy"):
             raise ValueError(f"{action} left unexpected source state for {name}")
+    fixture_files = verify_structured(args.kq, game, work, structured) if structured else {}
     installed = game_manifest(game)
     expected_files = {
         **manifest,
         "override/" + TABLE: after_hash,
         MODULE: digest(module),
+        **fixture_files,
         **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
     }
     if installed != expected_files:
-        raise ValueError("unexpected game tree changes outside the camera, area and notices")
+        raise ValueError("unexpected game tree changes outside the declared fixture targets")
     save_json(work / "installed-manifest.json", installed)
-    save_json(
-        work / "comparison-manifest.json",
-        {**installed, MODULE: module_content_hash(module)},
-    )
+    comparison = {**installed, MODULE: module_content_hash(module)}
+    if structured:
+        comparison[FIXTURE_MODULE] = module_content_hash(game / FIXTURE_MODULE)
+    save_json(work / "comparison-manifest.json", comparison)
     receipt = {
-        "schema_version": 3,
+        "schema_version": 4 if structured else 3,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
@@ -363,6 +585,7 @@ def main() -> None:
     parser.add_argument("--mode", choices=("cli", "gui"), default="cli")
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--layout", type=Path, help="names-only kq fixture layout JSON")
+    parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
     )

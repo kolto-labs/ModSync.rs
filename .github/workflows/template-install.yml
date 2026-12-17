@@ -31,7 +31,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: 41989dbad070e88999daba9e323e08df3b962b04
+      KQ_REV: 71f80b50a3c066a2286ba88ff2ee416b35543eb9
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -43,7 +43,8 @@ jobs:
           key: fullrun-template
       - name: Install the pinned Odyssey template generator
         run: |
-          cargo install --git https://github.com/kolto-labs/kotor-mcp \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV" \
+            cargo install --git https://github.com/kolto-labs/kotor-mcp \
             --rev "$KQ_REV" --locked --root "$RUNNER_TEMP/kq" kq-cli
           "$RUNNER_TEMP/kq/bin/kq" init-game --help
       - name: Prepare the native desktop environment
@@ -83,7 +84,7 @@ jobs:
               fi
               if ! python3 tools/modsync-ci/template_install.py \
                 --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
-                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" \
+                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" --structured-fixture \
                 --game "$GAME" --mode "$mode" --patcher-engine "$patcher" \
                 --work-dir "$RUNNER_TEMP/template-install/$mode-$patcher" "${backend[@]}"; then
                 echo "::error::$GAME / $mode / $patcher failed"
@@ -145,7 +146,7 @@ jobs:
           for path in sorted(root.glob("*/*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 4
                       or not receipt.get("layout_sha256")
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
