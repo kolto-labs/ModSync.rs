@@ -20,6 +20,7 @@ const SOURCE_LABEL: Record<PatcherStatus["source"], string> = {
   bundled: "settings.patcher.sourceBundled",
   custom: "settings.patcher.sourceCustom",
   system: "settings.patcher.sourceSystem",
+  "mod-package": "settings.patcher.modPackaged",
   none: "settings.patcher.sourceNone",
 };
 
@@ -168,6 +169,7 @@ export function PatcherSection({ addLog }: PatcherSectionProps) {
               <option value="OdyPatcher">OdyPatcher</option>
               <option value="HoloPatcher">HoloPatcher</option>
               <option value="KPatcher">KPatcher</option>
+              <option value="ModPackaged">{t("settings.patcher.modPackaged")}</option>
             </Select>
             <p className="text-xs text-muted-foreground">{t("settings.patcher.engineHint")}</p>
           </div>
@@ -178,7 +180,7 @@ export function PatcherSection({ addLog }: PatcherSectionProps) {
             </div>
             <Switch
               id="allow-programs"
-              checked={options?.allow_programs ?? true}
+              checked={options?.allow_programs ?? false}
               disabled={!options}
               onCheckedChange={(on) => options && saveOptions({ ...options, allow_programs: on })}
             />
@@ -186,7 +188,7 @@ export function PatcherSection({ addLog }: PatcherSectionProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card hidden={options?.engine === "ModPackaged"}>
         <CardHeader><CardTitle>{t("settings.patcher.customTitle")}</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           <p className="text-sm text-muted-foreground">{t("settings.patcher.customHint")}</p>

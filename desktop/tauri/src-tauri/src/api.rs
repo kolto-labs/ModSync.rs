@@ -510,27 +510,34 @@ fn patcher_status(app: &AppHandle) -> Reply {
     // `resolve_invocation` finds: the chosen one, else one next to the app or on
     // PATH. A resolve error says why a chosen program can't be used (missing, or
     // not an executable file), in the engine's words, so the player can fix it.
-    let (available, source, path, error) =
-        if configured.is_none() && prefs.engine == modsync::PatcherEngine::OdyPatcher {
-            (true, "bundled", Value::Null, None)
-        } else {
-            match modsync::patcher::resolve_invocation(prefs.engine, configured) {
-                Ok(Some(invocation)) => (
-                    true,
-                    if configured.is_some() {
-                        "custom"
-                    } else {
-                        "system"
-                    },
-                    invocation
-                        .native_path()
-                        .map_or(Value::Null, |p| Value::from(p.display().to_string())),
-                    None,
-                ),
-                Ok(None) => (false, "none", Value::Null, None),
-                Err(e) => (false, "none", Value::Null, Some(format!("{e:#}"))),
-            }
-        };
+    let (available, source, path, error) = if prefs.engine == modsync::PatcherEngine::ModPackaged {
+        let allow = st.lock().ui.allow_programs;
+        (
+            allow,
+            "mod-package",
+            Value::Null,
+            (!allow).then(|| "Enable external programs to use mod-packaged installers.".into()),
+        )
+    } else if configured.is_none() && prefs.engine == modsync::PatcherEngine::OdyPatcher {
+        (true, "bundled", Value::Null, None)
+    } else {
+        match modsync::patcher::resolve_invocation(prefs.engine, configured) {
+            Ok(Some(invocation)) => (
+                true,
+                if configured.is_some() {
+                    "custom"
+                } else {
+                    "system"
+                },
+                invocation
+                    .native_path()
+                    .map_or(Value::Null, |p| Value::from(p.display().to_string())),
+                None,
+            ),
+            Ok(None) => (false, "none", Value::Null, None),
+            Err(e) => (false, "none", Value::Null, Some(format!("{e:#}"))),
+        }
+    };
     Ok(json!({
         "available": available,
         "path": path,
@@ -546,6 +553,7 @@ fn engine_name(engine: modsync::PatcherEngine) -> &'static str {
         modsync::PatcherEngine::OdyPatcher => "OdyPatcher",
         modsync::PatcherEngine::KPatcher => "KPatcher",
         modsync::PatcherEngine::HoloPatcher => "HoloPatcher",
+        modsync::PatcherEngine::ModPackaged => "ModPackaged",
     }
 }
 
@@ -569,11 +577,18 @@ fn save_patcher_options(app: &AppHandle, r: &Request) -> Reply {
     let engine = match r.b("engine").as_str() {
         "HoloPatcher" => modsync::PatcherEngine::HoloPatcher,
         "KPatcher" => modsync::PatcherEngine::KPatcher,
-        _ => modsync::PatcherEngine::OdyPatcher,
+        "ModPackaged" => modsync::PatcherEngine::ModPackaged,
+        "OdyPatcher" => modsync::PatcherEngine::OdyPatcher,
+        _ => return Err(fail(400, "Choose a supported patcher engine.")),
     };
     if engine != current.engine {
+        let executable = if engine == modsync::PatcherEngine::ModPackaged {
+            String::new()
+        } else {
+            current.executable.unwrap_or_default()
+        };
         store
-            .save_patcher_preferences(engine, &current.executable.unwrap_or_default())
+            .save_patcher_preferences(engine, &executable)
             .map_err(fail_any)?;
     }
     if let Some(allow) = r.body.get("allow_programs").and_then(Value::as_bool) {

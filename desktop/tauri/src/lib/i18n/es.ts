@@ -243,6 +243,7 @@ export const es: Dict = {
   "settings.patcher.problem": "No se puede usar el programa elegido",
   "settings.patcher.loading": "Comprobando el motor del parcheador…",
   "settings.patcher.sourceLabel": "Origen",
+  "settings.patcher.modPackaged": "Instalador incluido en el mod",
   "settings.patcher.sourceBundled": "Incluido",
   "settings.patcher.sourceCustom": "Personalizado",
   "settings.patcher.sourceSystem": "Sistema",

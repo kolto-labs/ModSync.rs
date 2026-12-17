@@ -133,7 +133,7 @@ export interface NexusValidation {
 export interface PatcherStatus {
   available: boolean;
   path: string | null;
-  source: "bundled" | "custom" | "system" | "none";
+  source: "bundled" | "custom" | "system" | "mod-package" | "none";
   custom_patcher_path: string;
   /** Why the chosen patcher can't be used, when it can't. */
   error?: string | null;

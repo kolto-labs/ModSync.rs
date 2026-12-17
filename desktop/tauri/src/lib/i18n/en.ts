@@ -357,6 +357,7 @@ export const en: Dict = {
   "settings.patcher.problem": "Can't use the chosen program",
   "settings.patcher.loading": "Checking patcher engine…",
   "settings.patcher.sourceLabel": "Source",
+  "settings.patcher.modPackaged": "Mod-packaged installer",
   "settings.patcher.sourceBundled": "Bundled",
   "settings.patcher.sourceCustom": "Custom",
   "settings.patcher.sourceSystem": "System",

@@ -243,6 +243,7 @@ export const de: Dict = {
   "settings.patcher.problem": "Das gewählte Programm kann nicht verwendet werden",
   "settings.patcher.loading": "Patcher-Engine wird geprüft…",
   "settings.patcher.sourceLabel": "Quelle",
+  "settings.patcher.modPackaged": "Mit der Mod gelieferter Installer",
   "settings.patcher.sourceBundled": "Mitgeliefert",
   "settings.patcher.sourceCustom": "Benutzerdefiniert",
   "settings.patcher.sourceSystem": "System",
