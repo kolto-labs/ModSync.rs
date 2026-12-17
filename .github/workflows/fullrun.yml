@@ -58,7 +58,7 @@ jobs:
       GAME: ${{ matrix.game }}
       MODE: ${{ matrix.mode }}
       PATCHER_ENGINE: ${{ matrix.patcher }}
-      KQ_REV: 985b7272c322e89f90f5791c61069ef7fe7ddc1f
+      KQ_REV: 75b185d0c7f853caa91c72990aef10f805ddb736
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
