@@ -52,6 +52,12 @@ scopes for either game. The generic streamed audio can exercise file
 operations. Patching resources inside a stock module still requires
 original substitutes for the specific archive members and their fields.
 
+The loaded-resource inventory describes effective lookup. A separate
+unfiltered inventory found 20,575 physical module RIM/ERF members in K1
+and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
+including the repeated `module.ifo` names. Use the physical inventory
+when generating or comparing individual archives.
+
 In an isolated preparation probe, ModSync validated the bound K2 retail
 recipe with the generated root mounted read-only and an empty archive
 directory. The command returned `Missing K2 Steam executable` and every
