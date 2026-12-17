@@ -528,6 +528,17 @@ pub(crate) fn check_and_install(
     log(app, "Checking the selected mods before installing.", "info");
     let report = Engine::new_with_case_insensitive_pathing(settings.clone(), case_insensitive)?
         .validate_report_with_options_observed(&prepared, |_| {}, true, true, false, |_| {});
+    if let Some(missing) = report
+        .dry_run
+        .iter()
+        .flat_map(|run| &run.issues)
+        .find(|issue| issue.category == "DryRunSkipped")
+    {
+        anyhow::bail!(
+            "Check could not verify every selected mod. {}",
+            missing.message
+        );
+    }
     tally.report = serde_json::to_value(&report).ok();
     if check_only {
         // The Conflicts screen shows what this check found: the build's own
