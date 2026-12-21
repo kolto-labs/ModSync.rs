@@ -1222,6 +1222,8 @@ Extraction now uses a shared terminal-segment detector matching FomodDetector.Is
 
 The shared archive reader verifies the entire archive, then retains only the selected nested ModuleConfig.xml and its sibling info.xml in temporary scratch storage. The CLI and the validation gate share this reader, so ordinary archive members do not each consume an open scratch file. Archive safety, expanded-byte limits and cancellation checks apply on both passes, and each selected XML document has an 8 MiB limit. Multiple installers fail explicitly. This continues to verify archive payloads in addition to reading metadata.
 
+Archive extraction and implicit source recovery spill members to a per-archive scratch directory. The engine retains the scratch paths through validation or installation and opens each member only when it needs the bytes. This preserves archive order, authored permissions and modification times, and repeated or nested reads. Scratch files are released with their engine entries, including on early errors.
+
 ### FOMOD inspection CLI
 
 `modsync fomod-inspect <archive> [--scratch-dir <directory>] [--max-expanded-bytes <bytes>]` exposes archive inspection as JSON: module path, content root, optional info metadata, steps, current visibility, group modes and plugin defaults. Non-FOMOD archives return JSON null; invalid archives exit with an error. The ZIP integration test invokes the actual CLI and checks its report. Inspection does not configure or authorize installation.

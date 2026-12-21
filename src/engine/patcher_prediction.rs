@@ -22,7 +22,7 @@ enum SourceIdentity {
         modified: std::time::SystemTime,
     },
     Scratch {
-        file: Weak<tempfile::NamedTempFile>,
+        file: Weak<crate::archive::ScratchFile>,
     },
 }
 
@@ -672,7 +672,11 @@ impl Engine {
                         retained_hash == hash,
                         "Native prediction output changed while retaining bytes"
                     );
-                    Content::Scratch(Arc::new(temporary), None, metadata.modified().ok())
+                    Content::Scratch(
+                        Arc::new(crate::archive::ScratchFile::from_temp(temporary)),
+                        None,
+                        metadata.modified().ok(),
+                    )
                 };
                 #[cfg(unix)]
                 let stamp = super::reviewed_patcher::stamp_sentinel(entry.path());
