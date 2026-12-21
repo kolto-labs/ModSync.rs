@@ -125,7 +125,15 @@ pub(super) fn adapt(
             .enumerate()
             .filter_map(|(position, modifier)| match modifier {
                 ModifyGFF::ModifyField(field)
-                    if field.path == GffPath::new("DescIdentified(lang-1)") =>
+                    if field.identifier == filename
+                        && field.path == GffPath::new("DescIdentified")
+                        && field.path_token_id.is_none()
+                        && !field.relative_path
+                        && matches!(
+                            &field.value,
+                            FieldValueKind::Raw { raw_value, .. }
+                                if format!("{:x}", Sha256::digest(raw_value.as_bytes())) == value_sha
+                        ) =>
                 {
                     Some((position, field))
                 }
