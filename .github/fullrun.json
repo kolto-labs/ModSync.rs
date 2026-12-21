@@ -3,5 +3,6 @@
   "role": "engine",
   "engine_repo_name": "ModSync.rs",
   "guide_repo_name": "mod-builds",
+  "guide_repository": "bodencrouch/mod-builds",
   "counterpart_sha": "67dc5fd8da6abde324c51d32eee3d04687070dd6"
 }
