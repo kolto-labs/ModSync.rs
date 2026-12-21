@@ -97,6 +97,15 @@ The inventory establishes which paths and member names a guide can address. Each
 step still depends on the fields, values, references, or executable
 bytes it reads, as well as the state produced by preceding steps.
 
+On each edition, the native CLI returned identical selection JSON on the
+retail root and the generated root when passed the same bound guide and no
+archive directory. It detected K1 and K2 Aspyr, respectively, and selected the
+same 197 K1 and 151 K2 candidates in order. These are the candidates before
+full-profile exclusions. The admitted profiles contain 195 K1 and 148 K2
+owners. Their top-level instructions include 84 K1 and 75 K2 patcher calls.
+Most input paths in those instructions refer to mod archives. Each patcher's
+resource fields and values still need to be verified per component.
+
 The retained manual full-profile controls for guide commit `67dc5fd8`
 record 195 completed active K1 guide components and 148 completed active
 K2 components. Comparing their baseline and final manifests found 23
