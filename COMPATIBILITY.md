@@ -1220,7 +1220,7 @@ Extraction now uses a shared terminal-segment detector matching FomodDetector.Is
 
 ### FOMOD archive inspection
 
-The shared archive reader can now inspect and parse a nested ModuleConfig.xml plus sibling info.xml, returning their content root without retaining extracted files. It uses existing archive safety, size-budget and cancellation checks and temporary scratch storage. Multiple installers fail explicitly rather than choosing an enumeration-dependent first entry. ZIP regressions cover metadata, unchanged source bytes, cleanup, malformed XML, corrupt archives, unsafe paths and cancellation. This spools the whole archive and is not the C# listing-only probe; configured installation and interface integration remain open.
+The shared archive reader verifies the entire archive, then retains only the selected nested ModuleConfig.xml and its sibling info.xml in temporary scratch storage. The CLI and the validation gate share this reader, so ordinary archive members do not each consume an open scratch file. Archive safety, expanded-byte limits and cancellation checks apply on both passes, and each selected XML document has an 8 MiB limit. Multiple installers fail explicitly. This continues to verify archive payloads in addition to reading metadata.
 
 ### FOMOD inspection CLI
 
