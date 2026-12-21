@@ -717,7 +717,7 @@ fn directory_writable(_: &Path) -> bool {
     true
 }
 
-fn selected_guid_keys(guide: &Guide) -> BTreeSet<crate::guid::Identity> {
+pub(crate) fn selected_guid_keys(guide: &Guide) -> BTreeSet<crate::guid::Identity> {
     guide
         .selected_ids()
         .iter()
@@ -2110,7 +2110,7 @@ impl Engine {
     /// instruction conditions are met, each with whether it runs (the component's
     /// own, or a chosen option's; every step when a Choose names an unknown option,
     /// which execution refuses).
-    fn archive_check_instructions<'a>(
+    pub(crate) fn archive_check_instructions<'a>(
         component: &'a Component,
         selected: &BTreeSet<crate::guid::Identity>,
     ) -> Vec<(&'a Instruction, bool)> {

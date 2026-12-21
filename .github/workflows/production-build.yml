@@ -1,4 +1,4 @@
-name: Exact-head production application builds
+name: Build binaries for retail qualification
 on:
   workflow_call:
     inputs:
