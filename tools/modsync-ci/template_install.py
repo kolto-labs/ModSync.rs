@@ -313,21 +313,29 @@ def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dic
     missing_data = sorted(path for path in missing_files if Path(path).suffix not in RETAIL_BINARY_EXTENSIONS)
     if missing_data:
         raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
+    archive_fields = ("bif_members", "capsule_members")
     projected_archives = {
-        path.casefold(): {name.casefold() for name in members}
-        for field in ("bif_members", "capsule_members")
-        for path, members in layout.get(field, {}).items()
+        path.casefold()
+        for field in archive_fields
+        for path in layout.get(field, {})
     }
-    expected = {(path, name) for path, members in projected_archives.items() for name in members}
-    with subprocess.Popen([kq, "ls", "--no-cache", "--install", game], stdout=subprocess.PIPE) as index:
-        observed = set()
-        for line in index.stdout:
-            entry = json.loads(line)
-            path = entry["file"].casefold()
-            if path in projected_archives:
-                observed.add((path, entry["name"].casefold()))
-        if index.wait() != 0:
-            raise ValueError("kq could not list the generated archive inventory")
+
+    def entries(inventory: dict) -> set[tuple[str, str]]:
+        return {
+            (path.casefold(), name.casefold() if field == "bif_members" else name)
+            for field in archive_fields
+            for path, members in inventory.get(field, {}).items()
+            if path.casefold() in projected_archives
+            for name in members
+        }
+
+    expected = entries(layout)
+    exported = subprocess.run(
+        [kq, "install-layout", "--no-cache", "--install", game], stdout=subprocess.PIPE,
+    )
+    if exported.returncode:
+        raise ValueError("kq could not export the generated archive inventory")
+    observed = entries(json.loads(exported.stdout))
     if observed != expected:
         raise ValueError(f"Projected archive inventory differs. "
                          f"Missing: {sorted(expected - observed)[:5]}; extra: {sorted(observed - expected)[:5]}")
