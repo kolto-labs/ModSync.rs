@@ -57,11 +57,39 @@ class Plans(unittest.TestCase):
     def test_owner_role_cannot_substitute_another_repository(self):
         c = config("engine"); c["engine_repository"] = "other/engine"
         with self.assertRaises(ValueError): ci.plan(c, c["repository"], OWN)
-    def test_owned_engine_push_admits_full_run(self):
+    def test_retail_operations_require_manual_dispatch(self):
         c = config("engine")
-        p = ci.plan(c, c["repository"], OWN, operation="full", event="push")
-        self.assertEqual(p["operation"], "full")
-        self.assertEqual((p["engine_sha"], p["guide_sha"]), (OWN, OTHER))
+        for operation in ("full", "install"):
+            for event in ("push", "pull_request"):
+                with self.subTest(operation=operation, event=event), self.assertRaisesRegex(ValueError, "manual dispatch"):
+                    ci.plan(c, c["repository"], OWN, operation=operation, event=event, trusted_pull_request=True)
+            result = ci.plan(c, c["repository"], OWN, operation=operation)
+            self.assertEqual(result["operation"], operation)
+
+    def test_owned_pull_request_admits_both_interfaces_on_original_templates(self):
+        c = config("engine")
+        result = ci.plan(c, c["repository"], OWN, operation="template", event="pull_request",
+                         trusted_pull_request=True, mode="cli")
+        self.assertEqual((result["engine_sha"], result["guide_sha"]), (OWN, OTHER))
+        self.assertEqual(result["modes"], ["cli", "gui"])
+        self.assertEqual(result["claim"], "original-template-installation")
+
+    def test_template_gate_requires_every_template_job_and_no_retail_jobs(self):
+        jobs = ("plan", "toolkit", "lint", "template_install", "template_comparison")
+        results = {name: {"result": "success"} for name in jobs}
+        results["acquire"] = {"result": "skipped"}
+        passed = ci.aggregate("template", results, require_lint=True)
+        self.assertEqual(passed["required_jobs"], list(jobs))
+        self.assertEqual(passed["cross_lane_parity"], "compared")
+        for name in jobs:
+            for state in (None, "skipped", "failure", "cancelled"):
+                invalid = dict(results)
+                if state is None:
+                    del invalid[name]
+                else:
+                    invalid[name] = {"result": state}
+                with self.subTest(job=name, state=state), self.assertRaisesRegex(ValueError, name):
+                    ci.aggregate("template", invalid)
     def test_untrusted_events_and_guide_push_cannot_admit_private_operations(self):
         for role, event in (("engine", "pull_request"), ("engine", "pull_request_target"),
                             ("engine", "workflow_run"), ("guides", "push")):
@@ -83,7 +111,7 @@ class Plans(unittest.TestCase):
         self.assertEqual(ci.plan(c, c["repository"], OWN, operation="install")["operation"], "install")
     def test_dynamic_repo_name_config_works_for_any_owner(self):
         for owner in ("alice", "acme-org"):
-            engine_plan = ci.plan(dynamic_config("engine"), f"{owner}/ModSync.rs", OWN, operation="full", event="push")
+            engine_plan = ci.plan(dynamic_config("engine"), f"{owner}/ModSync.rs", OWN, operation="full")
             self.assertEqual(engine_plan["owner_repository"], f"{owner}/ModSync.rs")
             self.assertEqual(engine_plan["engine_repository"], f"{owner}/ModSync.rs")
             self.assertEqual(engine_plan["guide_repository"], f"{owner}/mod-builds")

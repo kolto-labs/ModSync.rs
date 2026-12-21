@@ -5,9 +5,9 @@
 `.github/workflows/fullrun.yml` is the single CI entry point:
 
 - Branch pushes run quick syntax/configuration checks and `actionlint` validation (`plan`).
-- Same-repository pull requests and manual dispatches default to the `full` installation profile, running Python tooling tests (`toolkit`), Rust format/build/validator/Clippy gates including the Windows MinGW cross-check (`lint`), `production-build.yml` release builds (`production`), the 12-lane installation matrix (`install`), per-game patcher comparisons (`comparison`), and the final gate (`result`).
-- Pull requests targeting release branches/prefixes or carrying release labels automatically upgrade to `exhaustive`.
-- Fork pull requests run credential-free checks (`plan`, `toolkit`, `lint`, `result`) without accessing secrets or running `production`, `install`, or `comparison`.
+- Same-repository pull requests, including release candidates, and default manual dispatches run tooling and Rust gates, then require the original K1/K2 template matrix and its receipt comparison. Both games run through the CLI and desktop wizard with OdyPatcher and HoloPatcher.
+- Manual `full` and `install` dispatches validate the pinned retail guides using the requested game, interface and installation profile. Select `exhaustive` for the full retail release qualification.
+- Fork pull requests run credential-free planning, tooling and Rust checks.
 
 The Rust test suite remains frozen while the parity freeze in `AGENTS.md` is in effect; `fullrun.yml` runs no `cargo test` or `--all-targets` commands.
 
