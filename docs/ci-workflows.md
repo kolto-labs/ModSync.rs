@@ -1,99 +1,41 @@
 # CI workflows, step by step
 
-Every workflow in `.github/workflows`, what starts it, and what each job does in order. For stage credentials and configuration details, see `docs/ci-fullruns.md`.
+Use this table to choose a workflow or interpret a check in a PR. For install inputs and runner setup, see [ModSync installation CI](ci-fullruns.md).
 
-## Itemized list
+## Choose a workflow
 
 | Workflow | File | Started by | Purpose |
 | --- | --- | --- | --- |
-| Engine full-run CI | `fullrun.yml` | push, pull request, manual run | Entry point. Plans coverage (`quick` on push, `full` default on PR/dispatch, `exhaustive` on release candidates, credential-free `check` on fork PRs), runs tooling and Rust lint/build gates, triggers production builds, executes the 12-lane install matrix and per-game comparisons, and reconciles the final verdict. |
-| Exact-head production application builds | `production-build.yml` | called by `fullrun.yml`, manual run | Builds the CLI and GUI release binaries from the exact commit under test in a clean environment. |
+| Build and lint ModSync | `rust-build.yml` | PR, manual run | Compile the locked CLI and check Rust on Linux and Windows. Also exercises preinstall validation and shared-source resolution. |
+| Test CI tooling | `ci-tooling.yml` | PR, manual run | Test the Python helpers that drive CI and validate GitHub Actions syntax. |
+| Install and compare template guides | `template-install.yml` | same-repository PR, manual run | Install original K1/K2 template guides through CLI and desktop and compare output across both patchers. |
+| Qualify retail guide installs | `fullrun.yml` | manual run | Install pinned retail guides on a dedicated runner and compare each selected application route and patcher. |
+| Build binaries for retail qualification | `production-build.yml` | called from retail qualification, manual run | Produce the exact-commit CLI and desktop binaries consumed by the retail jobs. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |
-| Pages | `pages.yml` | push to `main` (`site/**`), manual run | Validates `site/` links, binds `site/assets/site.js` to the current repository, and deploys to GitHub Pages. |
+| Pages and project roadmap | `pages.yml` | site changes on `main`, project events, schedule, manual run | Deploy the site or refresh the public roadmap. |
 
-## Engine full-run CI
+## Install and compare template guides
 
-File: `.github/workflows/fullrun.yml`. Started by: push, pull request, manual run.
+Each selected game has one job that builds both application variants and
+installs the original guide with both patchers. Each installation gets a
+fresh game root. The comparison check requires all expected receipts and
+compares the baseline and installed tree hashes. Fork PRs run the separate
+build and tooling workflows.
 
-### Job `plan`
+## Qualify retail guide installs
 
-1. Checkout owned CI
-2. Freeze repository-specific source and guide identities
-3. Quick syntax and configuration checks
-4. Quick workflow validation
-5. Retain public plan
+1. Record exact engine and guide revisions and require a dedicated retail runner.
+2. Run tooling and Rust checks, build the selected applications, and acquire the
+   verified archive bundle for each game.
+3. Run each selected game and application route through OdyPatcher, HoloPatcher,
+   and the mod-packaged path. Each worker uses a disposable copy of its local
+   retail game root.
+4. Verify provenance and compare the same-run manifests for every game.
+5. Require every planned build, acquisition, install, and comparison result.
 
-### Job `toolkit`
+See [ModSync installation CI](ci-fullruns.md) for inputs and runner setup.
 
-Waits for: `plan`. Runs when `install_profile != 'quick'` or on fork pull requests.
-
-1. Checkout owned CI
-2. Use `actions/setup-python`
-3. Install pinned Python test dependencies
-4. Verify repository-owned Python tooling and workflow contracts
-5. Validate workflow syntax and expressions
-
-### Job `lint`
-
-Waits for: `plan`. Runs when `install_profile != 'quick'` or on fork pull requests (no `cargo test` or `--all-targets`).
-
-1. Use `actions/checkout`
-2. Use `dtolnay/rust-toolchain`
-3. Install system and MinGW packages
-4. Run `cargo fmt --all -- --check`
-5. Run `cargo build --locked --no-default-features --lib --bin modsync`
-6. Preinstall validator rejects impossible instructions
-7. Run `cargo clippy --locked --no-default-features --lib --bin modsync -- -D warnings`
-8. Run `cargo build --locked --lib --bin modsync`
-9. Run `cargo clippy --locked --lib --bin modsync -- -D warnings`
-10. Windows cross-check headers
-11. Run `cargo clippy` for `x86_64-pc-windows-gnu` (CLI and GUI)
-
-### Job `production`
-
-Waits for: `plan`. Calls `.github/workflows/production-build.yml` when `install_profile != 'quick'` and `operation` is `full` or `install`.
-
-### Job `install`
-
-Waits for: `plan`, `production`. Matrix of `game` (`k1`, `k2`), `mode` (`cli`, `gui`), and `patcher_backend` (`ody-patcher`, `holo-patcher`, `mod-packaged`).
-
-1. Checkout owned CI
-2. Check install-stage credentials before materialization
-3. Checkout admitted guides
-4. Use `actions/setup-python`
-5. Verify actual engine and guide identities
-6. Reserve space on the disposable hosted runner
-7. Prepare native production runtime (single `apt-get` pass including optional `cloudflare-warp` when reachable)
-8. Install native GUI input libraries (`gui` mode)
-9. Prepare private copy-on-write storage for exhaustive installs (`exhaustive` profile)
-10. Enable network tunnel
-11. Restore base game installation
-12. Install the admitted full guide and require complete coverage
-13. Disable network tunnel
-14. Stage comparison manifests for the same-run comparison job
-15. Upload comparison manifests for the same-run comparison job
-16. Retain encrypted lane evidence
-17. Release disposable exhaustive storage
-
-### Job `comparison`
-
-Waits for: `plan`, `install`. Matrix over `games`.
-
-1. Checkout owned comparison implementation
-2. Use `actions/setup-python`
-3. Reserve space for complete checkpoint manifests
-4. Verify same-run provenance and compare every component and final tree
-5. Retain complete encrypted file differences
-
-### Job `result`
-
-Waits for: `plan`, `toolkit`, `lint`, `production`, `install`, `comparison`.
-
-1. Checkout owned CI
-2. Fail on every required missing, incomplete, cancelled or failed result
-3. Retain public requested-scope verdict
-
-## Exact-head production application builds
+## Build binaries for retail qualification
 
 File: `.github/workflows/production-build.yml`. Started by: called by `fullrun.yml`, manual run.
 

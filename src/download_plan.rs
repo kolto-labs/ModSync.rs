@@ -1,5 +1,5 @@
 //! Bounded read-only filename selection matching the reference download cache service.
-use crate::{Component, reference_paths::pattern_matches};
+use crate::{Component, Guide, reference_paths::pattern_matches};
 use anyhow::Result;
 use serde_json::{Map, Value};
 use std::{
@@ -133,6 +133,105 @@ fn matches(name: &str, source: &str) -> bool {
         || pattern_matches(name, filename(pattern))
 }
 
+/// Root-level sources named by instructions that run. A provider cannot opt its
+/// files into this rule, and an Extract consumer takes precedence over a copy.
+#[derive(Default)]
+pub(crate) struct LooseSources {
+    files: BTreeMap<String, BTreeSet<String>>,
+    archives: BTreeSet<String>,
+    archive_patterns: Option<regex::RegexSet>,
+}
+
+impl LooseSources {
+    pub(crate) fn from_guide(guide: &Guide, cancelled: &AtomicBool) -> Result<Self> {
+        let mut result = Self::default();
+        let mut work = Work::default();
+        let mut archive_patterns = BTreeSet::new();
+        let selected = crate::engine::selected_guid_keys(guide);
+        for component in guide
+            .components
+            .iter()
+            .filter(|component| component.is_selected)
+        {
+            work.visit(component.guid.len(), cancelled)?;
+            for (instruction, runs) in
+                crate::engine::Engine::archive_check_instructions(component, &selected)
+            {
+                work.visit(0, cancelled)?;
+                let extracts = matches!(instruction.action.as_str(), "Extract" | "ExtractTo");
+                let copies = matches!(instruction.action.as_str(), "Copy" | "Move" | "Rename")
+                    && !instruction.destination.trim().is_empty();
+                if !runs || !(extracts || copies) {
+                    continue;
+                }
+                for source in &instruction.source {
+                    work.name(source, cancelled)?;
+                    let Some(relative) = source.strip_prefix("<<modDirectory>>") else {
+                        continue;
+                    };
+                    if !relative.starts_with(['/', '\\']) {
+                        continue;
+                    }
+                    let relative = relative.trim_start_matches(['/', '\\']);
+                    let path = if extracts {
+                        crate::paths::relative(relative, true)
+                    } else {
+                        crate::paths::literal_relative(relative)
+                    };
+                    let Ok(path) = path else {
+                        continue;
+                    };
+                    if path.components().count() != 1 {
+                        continue;
+                    }
+                    let Some(name) = path.to_str() else {
+                        continue;
+                    };
+                    work.retain(name.len() + component.guid.len())?;
+                    let key = work.key(name, cancelled)?;
+                    if extracts && name.contains(['*', '?']) {
+                        // Match the original glob one filename at a time. Qualify the
+                        // ordinal key so case alone cannot evade an archive consumer.
+                        let pattern = regex::escape(&key).replace(r"\*", ".*").replace(r"\?", ".");
+                        archive_patterns.insert(format!(r"\A{pattern}\z"));
+                    } else if extracts {
+                        result.archives.insert(key);
+                    } else {
+                        result
+                            .files
+                            .entry(component.guid.clone())
+                            .or_default()
+                            .insert(key);
+                    }
+                }
+            }
+        }
+        if !archive_patterns.is_empty() {
+            result.archive_patterns = Some(regex::RegexSet::new(archive_patterns)?);
+        }
+        Ok(result)
+    }
+
+    pub(crate) fn allows(&self, component: &str, name: &Path) -> bool {
+        let Some(name) = name.file_name().and_then(|name| name.to_str()) else {
+            return false;
+        };
+        let key = crate::unicode_case::ordinal_key(name);
+        self.files
+            .get(component)
+            .is_some_and(|names| names.contains(&key))
+            && !self.requires_archive(&key)
+    }
+
+    fn requires_archive(&self, key: &str) -> bool {
+        self.archives.contains(key)
+            || self
+                .archive_patterns
+                .as_ref()
+                .is_some_and(|patterns| patterns.is_match(key))
+    }
+}
+
 /// One invocation owns a lazy disk snapshot and cumulative selection budgets.
 /// This is filename evidence, not an integrity or publication receipt.
 pub(crate) struct SelectionContext<'a> {
@@ -140,6 +239,7 @@ pub(crate) struct SelectionContext<'a> {
     cancelled: &'a AtomicBool,
     disk: Option<BTreeMap<String, String>>,
     work: Work,
+    loose_sources: LooseSources,
 }
 impl<'a> SelectionContext<'a> {
     pub(crate) fn cancelled(&self) -> &'a AtomicBool {
@@ -159,7 +259,19 @@ impl<'a> SelectionContext<'a> {
             cancelled,
             disk: None,
             work,
+            loose_sources: LooseSources::default(),
         })
+    }
+    pub(crate) fn with_guide(mut self, guide: &Guide) -> Result<Self> {
+        self.loose_sources = LooseSources::from_guide(guide, self.cancelled)?;
+        Ok(self)
+    }
+    pub(crate) fn allows_loose(&self, component: &Component, name: &str) -> bool {
+        self.loose_sources.allows(&component.guid, Path::new(name))
+    }
+    pub(crate) fn requires_archive(&self, name: &str) -> bool {
+        self.loose_sources
+            .requires_archive(&crate::unicode_case::ordinal_key(name))
     }
     fn inventory(&mut self) -> Result<()> {
         if self.disk.is_some() {
@@ -312,8 +424,9 @@ impl<'a> SelectionContext<'a> {
         for name in candidates {
             let key = self.work.key(name, self.cancelled)?;
             let known = explicit_keys.get(&key).copied();
-            let mut allowed = known.unwrap_or(!has_extract);
-            if known.is_none() && has_extract && !name.trim().is_empty() {
+            let mut allowed =
+                known.unwrap_or_else(|| !has_extract || self.allows_loose(component, name));
+            if known.is_none() && !allowed && !name.trim().is_empty() {
                 for pattern in &unsatisfied {
                     if self.work.matches(name, pattern, self.cancelled)? {
                         allowed = true;

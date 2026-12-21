@@ -4154,7 +4154,23 @@ struct TempDirGuard<'a>(&'a Path);
 
 impl Drop for TempDirGuard<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(self.0);
+        let mut attempt = 0;
+        loop {
+            match std::fs::remove_dir_all(self.0) {
+                Ok(()) => return,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+                // Windows scanners can briefly hold completed download files open.
+                Err(error)
+                    if cfg!(windows)
+                        && attempt < 4
+                        && matches!(error.raw_os_error(), Some(5 | 32)) =>
+                {
+                    std::thread::sleep(Duration::from_millis(50 << attempt));
+                    attempt += 1;
+                }
+                Err(_) => return,
+            }
+        }
     }
 }
 
