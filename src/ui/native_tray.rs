@@ -3,8 +3,35 @@
 use eframe::egui;
 use ksni::blocking::TrayMethods;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::{Arc, Mutex, mpsc};
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 use x11rb::protocol::xproto::ConnectionExt;
+use zbus::blocking::{Connection, Proxy, connection::Builder};
+
+fn watcher_proxy(connection: &Connection) -> zbus::Result<Proxy<'_>> {
+    Proxy::new(
+        connection,
+        "org.kde.StatusNotifierWatcher",
+        "/StatusNotifierWatcher",
+        "org.freedesktop.DBus.Properties",
+    )
+}
+
+fn host_registered(proxy: &Proxy<'_>) -> bool {
+    proxy
+        .call::<_, _, zbus::zvariant::OwnedValue>(
+            "Get",
+            &(
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
+            ),
+        )
+        .ok()
+        .and_then(|value| bool::try_from(value).ok())
+        == Some(true)
+}
 
 #[derive(Clone)]
 pub(super) struct Window {
@@ -36,39 +63,13 @@ impl Window {
             .is_some_and(|c| c.check().is_ok());
         *hidden
     }
-    fn watch_hidden_host(&self) {
-        use std::time::Duration;
-        use zbus::blocking::{Proxy, connection::Builder};
-
-        let connection = Builder::session()
-            .and_then(|builder| builder.method_timeout(Duration::from_secs(2)).build());
-        let Ok(connection) = connection else {
+    fn watch_hidden_host(&self, connection: Connection) {
+        let Ok(proxy) = watcher_proxy(&connection) else {
             self.restore();
             return;
         };
-        let proxy = Proxy::new(
-            &connection,
-            "org.kde.StatusNotifierWatcher",
-            "/StatusNotifierWatcher",
-            "org.freedesktop.DBus.Properties",
-        );
         while *self.hidden.lock().unwrap_or_else(|e| e.into_inner()) {
-            let registered = proxy
-                .as_ref()
-                .ok()
-                .and_then(|proxy| {
-                    proxy
-                        .call::<_, _, zbus::zvariant::OwnedValue>(
-                            "Get",
-                            &(
-                                "org.kde.StatusNotifierWatcher",
-                                "IsStatusNotifierHostRegistered",
-                            ),
-                        )
-                        .ok()
-                })
-                .and_then(|value| bool::try_from(value).ok());
-            if registered != Some(true) {
+            if !host_registered(&proxy) {
                 self.restore();
                 break;
             }
@@ -214,7 +215,15 @@ impl Tray {
         let Some(window) = &self.window else {
             return false;
         };
-        if !window.hide() {
+        // The watcher's D-Bus name can outlive the desktop panel. Without a
+        // registered host, let the caller use the normal taskbar minimize.
+        let Ok(connection) = Builder::session()
+            .and_then(|builder| builder.method_timeout(Duration::from_millis(250)).build())
+        else {
+            return false;
+        };
+        if !watcher_proxy(&connection).is_ok_and(|proxy| host_registered(&proxy)) || !window.hide()
+        {
             return false;
         }
         // A desktop panel can exit while its separate watcher remains alive.
@@ -223,7 +232,7 @@ impl Tray {
         if self.available()
             && std::thread::Builder::new()
                 .name("modsync-tray-host".into())
-                .spawn(move || guard.watch_hidden_host())
+                .spawn(move || guard.watch_hidden_host(connection))
                 .is_ok()
         {
             true
