@@ -29,6 +29,16 @@ exercise installer operations that can point at an original archive, table,
 module, or file. A template pass proves the operations and backends in the
 template guide against those inputs.
 
+The generator pinned by [ModSync.rs PR #55](https://github.com/kolto-labs/ModSync.rs/pull/55)
+fills every inventoried capsule directory with original payloads. A direct
+comparison of raw directories matched the case, name, and type ID of all
+52,267 K1 members across 374 capsules and all 45,008 K2 members across 320
+capsules. This includes lips, texture packs, and K1's root patch archive.
+Both editions also retain their 25,836 and 18,439 projected KEY/BIF members.
+The inventory gives a patcher the same archive and resource identities to
+address. A retail patch can still depend on specific content inside the
+original resource at that address.
+
 The full retail profiles impose additional prerequisites. The K1 widescreen
 executable stages read `swkotor.exe` and check specific bytes. The K2
 `steam-windows-source-3cfd-v1` preparation binding checks the SHA-256 of
@@ -36,7 +46,7 @@ executable stages read `swkotor.exe` and check specific bytes. The K2
 an alternate engine for Sky Study playability does not satisfy those
 byte-level contracts.
 
-With the pinned generator, a read-only `kq ls --no-cache --loaded` inventory
+With the initial generator pin, a read-only `kq ls --no-cache --loaded` inventory
 found one module name in each generated root, `study`. The audited clean
 retail baselines had 117 K1 and 82 K2 module names in their loaded resource
 entries. Neither set intersected its generated counterpart. The counts
@@ -58,9 +68,10 @@ and 12,035 in K2. This includes 117 K1 and 82 K2 module IFO records,
 including the repeated `module.ifo` names. Use the physical inventory
 when generating or comparing individual archives.
 
-The expanded generator through the [loose resource preview](https://github.com/kolto-labs/kotor-mcp/pull/126)
+The first loose-resource preview
 produced the following matches in fresh roots. The file counts use the
-input projection for this run. Archive counts match the container path
+input projection for that run. These earlier capsule counts cover the
+module directories only. Archive counts match the container path
 and member name in an unfiltered `kq ls` inventory.
 
 | Retail names present in the generated root | K1 | K2 |
@@ -95,6 +106,14 @@ executable. The manual manifests also record 6,393 K1 and 6,925 K2 new
 paths. The path comparison describes what the fixtures can address.
 Comparing resulting file contents against these controls requires
 completed automated installs on the same retail baselines.
+
+The local retail replay recorded an input-change failure before the first
+install step. Across the two filesystems used by that sandbox, OverlayFS
+reported two inode numbers for the same K1 `data` directory during one scan,
+while its device, size, and timestamps matched. ModSync's input-change
+guard stopped the run. Verify fresh native copies against the retained
+baselines before replaying validation and installation. See the
+[OverlayFS inode behavior](https://docs.kernel.org/filesystems/overlayfs.html#inode-properties).
 
 For 2DA patches, the [shaped table fixture](https://github.com/kolto-labs/kotor-mcp/pull/106)
 now supplies ordered column names and row labels with blank cells.
