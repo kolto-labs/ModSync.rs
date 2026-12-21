@@ -39,6 +39,12 @@ The inventory gives a patcher the same archive and resource identities to
 address. A retail patch can still depend on specific content inside the
 original resource at that address.
 
+The locked Cargo build also matched the exact relative paths for 15,303 of
+15,317 files in the K1 projection and 18,482 of 18,497 in K2. Every matching
+path has the same case for both directories and filenames. The remaining
+projected paths are native binaries. The local K2 tree also held two
+character exports outside the stock projection.
+
 The full retail profiles impose additional prerequisites. The K1 widescreen
 executable stages read `swkotor.exe` and check specific bytes. The K2
 `steam-windows-source-3cfd-v1` preparation binding checks the SHA-256 of
