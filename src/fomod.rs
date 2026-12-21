@@ -839,8 +839,8 @@ pub(crate) fn inspect_listed(
     inspect_entries_with_cancel(&entries, cancelled)
 }
 
-pub(crate) fn inspect_entries_with_cancel(
-    entries: &[crate::archive::Entry],
+pub(crate) fn inspect_entries_with_cancel<F: AsRef<std::path::Path>>(
+    entries: &[crate::archive::Entry<F>],
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<ArchiveModule>> {
     metadata::check(cancelled)?;
@@ -874,14 +874,17 @@ pub(crate) fn inspect_entries_with_cancel(
     }
     let info = info_entry
         .map(|entry| -> Result<FomodInfo> {
-            parse_info_xml_with_cancel(&metadata::read(entry.file.path(), cancelled)?, cancelled)
+            parse_info_xml_with_cancel(
+                &metadata::read(entry.file.as_ref().as_ref(), cancelled)?,
+                cancelled,
+            )
         })
         .transpose()?;
     Ok(Some(ArchiveModule {
         module_path: module.path.clone(),
         content_root: directory.parent().unwrap().to_path_buf(),
         config: parse_module_xml_with_cancel(
-            &metadata::read(module.file.path(), cancelled)?,
+            &metadata::read(module.file.as_ref().as_ref(), cancelled)?,
             cancelled,
         )?,
         info,
