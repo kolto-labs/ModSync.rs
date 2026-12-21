@@ -11,10 +11,22 @@ from unittest import mock
 import yaml
 import fullrun_contract
 import repo_identity
+import template_install
 
 ROOT = Path(__file__).resolve().parents[2]
 
 class WorkflowGraph(unittest.TestCase):
+    def test_template_inventory_requires_an_empty_capsule_directory(self):
+        layout = {"files": ["lips/empty.mod"], "capsule_members": {"lips/empty.mod": []}}
+        manifest = {"lips/empty.mod": "0" * 64}
+        exported = mock.Mock(returncode=0, stdout=json.dumps(layout).encode())
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            digest = template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            exported.stdout = b'{"capsule_members": {}}'
+            with self.assertRaisesRegex(ValueError, "Projected archive directories are missing.*lips/empty.mod"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
         self.assertEqual(files, {"template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})

@@ -21,8 +21,9 @@ such as table columns, layout room order, and dialogue link indices.
 kq writes original payloads at those paths. The capsule inventory includes
 lips, texture packs, module archives, the RIM directories, and the K1 root
 patch archive. The workflow checks each projected data file, then runs
-`kq install-layout` and compares the physical capsule member names with
-their original casing. Retail executables and native libraries may be absent.
+`kq install-layout` and compares the physical archive directories, including
+empty capsules and the original casing of member names. Retail executables
+and native libraries may be absent.
 Each receipt binds the input inventory, observed archive inventory,
 kq binary, and baseline tree by SHA-256.
 

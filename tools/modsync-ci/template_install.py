@@ -314,18 +314,21 @@ def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dic
     if missing_data:
         raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
     archive_fields = ("bif_members", "capsule_members")
-    projected_archives = {
-        path.casefold()
-        for field in archive_fields
-        for path in layout.get(field, {})
-    }
+    def archive_paths(inventory: dict) -> set[tuple[str, str]]:
+        return {
+            (field, path.casefold())
+            for field in archive_fields
+            for path in inventory.get(field, {})
+        }
+
+    projected_archives = archive_paths(layout)
 
     def entries(inventory: dict) -> set[tuple[str, str]]:
         return {
             (path.casefold(), name.casefold() if field == "bif_members" else name)
             for field in archive_fields
             for path, members in inventory.get(field, {}).items()
-            if path.casefold() in projected_archives
+            if (field, path.casefold()) in projected_archives
             for name in members
         }
 
@@ -335,12 +338,20 @@ def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dic
     )
     if exported.returncode:
         raise ValueError("kq could not export the generated archive inventory")
-    observed = entries(json.loads(exported.stdout))
+    inventory = json.loads(exported.stdout)
+    missing_archives = projected_archives - archive_paths(inventory)
+    if missing_archives:
+        raise ValueError(f"Projected archive directories are missing: {sorted(missing_archives)[:5]}")
+    observed = entries(inventory)
     if observed != expected:
         raise ValueError(f"Projected archive inventory differs. "
                          f"Missing: {sorted(expected - observed)[:5]}; extra: {sorted(observed - expected)[:5]}")
-    inventory = {"archive_members": sorted(observed), "missing_retail_binaries": sorted(missing_files)}
-    return hashlib.sha256(json.dumps(inventory, separators=(",", ":")).encode("utf-8")).hexdigest()
+    evidence = {
+        "archive_directories": sorted(projected_archives),
+        "archive_members": sorted(observed),
+        "missing_retail_binaries": sorted(missing_files),
+    }
+    return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def make_mod(work: Path, original_area: bytes, structured: StructuredPatch | None) -> tuple[Path, Path]:

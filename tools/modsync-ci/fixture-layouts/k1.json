@@ -98009,6 +98009,20 @@
     }
   },
   "capsule_members": {
+    "lips/M12ab_loc.mod": [],
+    "lips/STUNT_00_loc.mod": [],
+    "lips/STUNT_31b_loc.mod": [],
+    "lips/danm14ae_loc.mod": [],
+    "lips/global.mod": [],
+    "lips/legal.mod": [],
+    "lips/mainmenu.mod": [],
+    "lips/manm26mg_loc.mod": [],
+    "lips/manm28ad_loc.mod": [],
+    "lips/miniglobal.mod": [],
+    "lips/subglobal.mod": [],
+    "lips/tar_m03mg_loc.mod": [],
+    "lips/tar_m05ab_loc.mod": [],
+    "lips/tat_m17mg_loc.mod": [],
     "modules/danm13.rim": ["m13aa.are", "m13aa.git", "module.ifo"],
     "modules/danm13_s.rim": [
       "bastila.dlg", "birdsdantext110.uts", "birdsdantext111.uts", "carth.dlg", "chair003.utp",
@@ -110064,6 +110078,8 @@
       "w_laserfire_w.mdx", "w_lfire_pb_b1.mdx", "w_lfire_pb_bc1.mdx", "w_lfire_pb_r1.mdx",
       "w_lfire_pb_s1.mdx", "w_lfire_pb_w1.mdx"
     ],
+    "rims/legal.rim": [],
+    "rims/legaldx.rim": [],
     "rims/mainmenu.rim": ["mainmenu.mdl"],
     "rims/mainmenudx.rim": ["cgmain_light.mdx", "mainmenu.mdx"],
     "rims/miniglobal.rim": [
@@ -110240,6 +110256,8 @@
       "v_mindms_imp.mdx", "v_pa_m_sbr.mdx", "v_pa_m_stf.mdx", "v_pa_p_sbr.mdx", "v_pa_p_stf.mdx",
       "v_parrspr_imp.mdx", "v_sn_r_gen.mdx", "v_spkb_imp.mdx"
     ],
+    "rims/subglobal.rim": [],
+    "rims/subglobaldx.rim": [],
     "texturepacks/swpc_tex_gui.erf": [
       "1024x768back.tpc", "1024x768comp0.tpc", "1024x768comp1.tpc", "1024x768load.tpc",
       "1024x768map.tpc", "1024x768pazaak.tpc", "1024x768store.tpc", "1280x960back.tpc",

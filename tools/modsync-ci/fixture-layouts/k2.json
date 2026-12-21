@@ -106710,6 +106710,13 @@
     }
   },
   "capsule_members": {
+    "Modules/211TEL_dlg.erf": [],
+    "Modules/371NAR_dlg.erf": [],
+    "Modules/421DXN_dlg.erf": [],
+    "Modules/505OND_dlg.erf": [],
+    "Modules/510OND_dlg.erf": [],
+    "lips/404DXN_loc.mod": [],
+    "lips/603DAN_loc.mod": [],
     "modules/001ebo.rim": ["001ebo.are", "001ebo.git", "module.ifo"],
     "modules/001ebo_dlg.erf": [
       "3cfd.dlg", "3cfd_end.dlg", "3cfd_int.dlg", "blast.dlg", "combat.dlg", "comcon.dlg",
