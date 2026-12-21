@@ -447,6 +447,8 @@ def failure_location(failure):
         shown = ", ".join(f"'{clean_line(name)}'" for name in names[:5])
         more = f" and {len(names) - 5} more" if len(names) > 5 else ""
         return f"{len(names)} component(s) attributed ({shown}{more})"
+    if failure.get("stage", "").startswith("validate") and failure.get("error_line"):
+        return failure["error_line"].removeprefix("Error: ")
     return "no component could be attributed"
 
 
@@ -466,6 +468,12 @@ def record_failure(text, stage, code, report, print_excerpt=False):
             first = tagged[0]
             failure.update({"component": first["component"], "action": first["action"],
                             "error_line": first["error_line"]})
+    if stage.startswith("validate") and not parsed and not tagged:
+        for line in reversed(text.splitlines()):
+            line = ANSI_ESCAPE.sub("", line)
+            if line.startswith("Error: ") and line[7:].strip():
+                failure["error_line"] = clean_line(live_output.public(line))
+                break
     report["failure"] = failure
     if print_excerpt:
         excerpt = failure_excerpt(text)
