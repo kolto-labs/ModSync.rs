@@ -4068,6 +4068,12 @@ flag. These are explicit Rust admission limits; metadata parsing does not grant
 installation permission. See [metadata bounds](docs/parity/fomod-metadata-bounds.md).
 Production and behavioral evidence are recorded separately in the gate receipt.
 
+### K1 widescreen source archive replay
+
+K1 widescreen guide conversion now closes each scratch member after decoding it
+and reopens the selected members for its size and byte checks. Archive identity,
+member-count and expanded-size limits still apply when the guide is bound.
+
 ### Bounded cleanup and filename inventory
 
 Cleanup now retains original selected names, uses pinned invariant token casing
