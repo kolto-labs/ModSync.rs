@@ -390,12 +390,20 @@ def game_manifest(game: Path) -> dict[str, str]:
     }
 
 
-def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dict[str, str]) -> str:
+def verify_projected_inventory(
+    kq: Path, game: Path, layout: dict, manifest: dict[str, str], *, exact_path_case: bool = False,
+) -> str:
     present = {path.casefold() for path in manifest}
     missing_files = {path.casefold() for path in layout["files"]} - present
     missing_data = sorted(path for path in missing_files if Path(path).suffix not in RETAIL_BINARY_EXTENSIONS)
     if missing_data:
         raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
+    if exact_path_case:
+        wrong_case = sorted(
+            path for path in layout["files"] if path not in manifest and path.casefold() in present
+        )
+        if wrong_case:
+            raise ValueError(f"Projected game paths have incorrect case: {wrong_case[:5]}")
     archive_fields = ("bif_members", "capsule_members")
     def archive_paths(inventory: dict) -> set[tuple[str, str]]:
         return {
@@ -434,6 +442,8 @@ def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dic
         "archive_members": sorted(observed),
         "missing_retail_binaries": sorted(missing_files),
     }
+    if exact_path_case:
+        evidence["exact_projected_paths"] = sorted(path for path in layout["files"] if path in manifest)
     return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
@@ -659,8 +669,12 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
-    inventory_sha256 = (verify_projected_inventory(args.kq, game, structured_layout, manifest)
-                        if structured_layout is not None else None)
+    inventory_sha256 = (
+        verify_projected_inventory(
+            args.kq, game, structured_layout, manifest, exact_path_case=args.exact_layout_case,
+        )
+        if structured_layout is not None else None
+    )
 
     before = camera_table(args.kq, game)
     target = next((row for row in before if row["_row"] == "1"), None)
@@ -809,6 +823,7 @@ def main() -> None:
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--layout", type=Path, help="projected kq fixture inventory JSON")
     parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
+    parser.add_argument("--exact-layout-case", action="store_true", help="require the physical spelling of listed paths")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
     )
@@ -816,6 +831,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.structured_fixture and args.layout is None:
         parser.error("--structured-fixture requires --layout")
+    if args.exact_layout_case and not args.structured_fixture:
+        parser.error("--exact-layout-case requires --structured-fixture")
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
         parser.error("--patcher must be supplied exactly for the holo-patcher backend")
     args.kq = args.kq.resolve(strict=True)

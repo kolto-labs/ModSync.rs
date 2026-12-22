@@ -16,6 +16,20 @@ import template_install
 ROOT = Path(__file__).resolve().parents[2]
 
 class WorkflowGraph(unittest.TestCase):
+    def test_template_exact_path_case_rejects_recased_data_and_allows_absent_native_binaries(self):
+        layout = {"files": ["TexturePacks/example.erf", "swkotor.exe"]}
+        kq, game = Path("kq"), Path("game")
+        with self.assertRaisesRegex(ValueError, "incorrect case.*TexturePacks/example.erf"):
+            template_install.verify_projected_inventory(
+                kq, game, layout, {"texturepacks/example.erf": "0" * 64}, exact_path_case=True,
+            )
+        exported = mock.Mock(returncode=0, stdout=b"{}")
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            digest = template_install.verify_projected_inventory(
+                kq, game, layout, {"TexturePacks/example.erf": "0" * 64}, exact_path_case=True,
+            )
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
     def test_template_inventory_requires_an_empty_capsule_directory(self):
         layout = {"files": ["lips/empty.mod"], "capsule_members": {"lips/empty.mod": []}}
         manifest = {"lips/empty.mod": "0" * 64}
