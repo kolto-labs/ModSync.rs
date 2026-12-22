@@ -1,0 +1,122 @@
+name: Native Windows packaged tray proof
+on:
+  push:
+    branches: [codex/modsync-packaged-tray-proof]
+    paths:
+      - .github/workflows/windows-desktop-proof.yml
+      - tools/modsync-ci/windows_desktop_proof.py
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: recorded-windows-desktop-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  APP_SHA: c6f1e1268c0d7fc3e2cccb3c8f16b10eff8b3d6a
+  PACKAGE_RUN: '50946785924'
+  PACKAGE_ATTEMPT: '1'
+  PACKAGE_TARGET: x86_64-pc-windows-msvc
+jobs:
+  desktop:
+    if: github.ref == 'refs/heads/codex/modsync-packaged-tray-proof'
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - name: Admit exact proof workflow source
+        shell: pwsh
+        env:
+          PROOF_SHA: ${{ github.sha }}
+        run: |
+          if ($env:PROOF_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_SHA -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) { throw 'Proof workflow source mismatch' }
+          if ($env:RUNNER_ARCH -cne 'X64') { throw 'Requires Windows x64' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.APP_SHA }}
+          path: _tray_app
+          persist-credentials: false
+      - name: Stage recording tool
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/native-desktop" | Out-Null
+          @{appSource=$env:APP_SHA; proofSource=$env:GITHUB_SHA; appAcceptance='unverified'; trayLifecycle='unverified'; runId=$env:GITHUB_RUN_ID; publication=$false} | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP/native-desktop/lane.json"
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --version=7.1.1 --yes --no-progress
+            if ($LASTEXITCODE) { throw 'Recording tool staging failed' }
+          }
+          $recorder = (Get-Command ffmpeg -ErrorAction Stop).Source
+          $packageTools = Join-Path $env:ChocolateyInstall 'lib/ffmpeg/tools'
+          if (Test-Path -LiteralPath $packageTools) {
+            $actual = @(Get-ChildItem -LiteralPath $packageTools -Filter ffmpeg.exe -Recurse -File)
+            if ($actual.Count -eq 1) { $recorder = $actual[0].FullName }
+          }
+          "RECORDER_PATH=$recorder" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & $recorder -version | Set-Content "$env:RUNNER_TEMP/native-desktop/recorder-version.txt"
+          if ($LASTEXITCODE) { throw 'Recording tool unavailable' }
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PACKAGE_RUN }}
+          name: modsync-${{ env.APP_SHA }}-${{ env.PACKAGE_TARGET }}-${{ env.PACKAGE_ATTEMPT }}
+          path: _release_lane
+      - name: Verify and stage the exact packaged Windows executable
+        shell: pwsh
+        run: |
+          if ((git -C _tray_app rev-parse HEAD) -cne $env:APP_SHA) { throw 'Application checkout mismatch' }
+          $receipt = "$env:RUNNER_TEMP/native-desktop/package.json"
+          python tools/modsync-ci/verify_native_package.py --artifact _release_lane --source _tray_app --output _packaged --receipt $receipt --commit $env:APP_SHA --target $env:PACKAGE_TARGET --run $env:PACKAGE_RUN --attempt $env:PACKAGE_ATTEMPT
+          if ($LASTEXITCODE) { throw 'Package verification failed' }
+          $binary = (Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).binaryPath
+          "PACKAGED_BINARY=$binary" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Stage application-local software OpenGL for the hosted VM
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = 'https://github.com/pal1000/mesa-dist-win/releases/download/25.3.6/mesa3d-25.3.6-release-msvc.7z'
+          $expected = 'ca56d92bb2254a9a25557c95cfe27f02071a77b26daff4cbf9bc125ed3347fb5'
+          $archive = Join-Path $env:RUNNER_TEMP 'mesa-25.3.6-msvc.7z'
+          $stage = Join-Path $env:RUNNER_TEMP 'mesa-desktop-proof'
+          Invoke-WebRequest -Uri $url -OutFile $archive -TimeoutSec 120
+          if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine $expected) { throw 'Software renderer archive checksum mismatch' }
+          $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
+          & $sevenZip x $archive "-o$stage" 'x64/opengl32.dll' 'x64/libgallium_wgl.dll' 'x64/libglapi.dll' 'x64/libEGL.dll' 'x64/libGLESv2.dll' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Software renderer extraction failed' }
+          foreach ($required in @('opengl32.dll', 'libgallium_wgl.dll')) {
+            if (!(Test-Path -LiteralPath (Join-Path "$stage/x64" $required))) { throw "Missing software renderer DLL $required" }
+          }
+          $libraryRoot = Split-Path -Parent $env:PACKAGED_BINARY
+          $libraries = @(Get-ChildItem -LiteralPath "$stage/x64" -File | ForEach-Object {
+            $target = Join-Path $libraryRoot $_.Name
+            Copy-Item -LiteralPath $_.FullName -Destination $target
+            @{file=$_.Name; sha256=(Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant()}
+          })
+          @{source=$url; archiveSha256=$expected; driver='llvmpipe'; libraries=$libraries} | ConvertTo-Json -Depth 4 | Set-Content "$env:RUNNER_TEMP/native-desktop/mesa.json"
+      - name: Recheck current desktop and actual native input
+        timeout-minutes: 3
+        shell: pwsh
+        env:
+          PROOF_SHA: ${{ github.sha }}
+        run: |
+          python tools/modsync-ci/windows_tray_preflight.py --expected-sha $env:PROOF_SHA --output "$env:RUNNER_TEMP/native-desktop/preflight"
+          if ($LASTEXITCODE) { throw 'Current desktop is blocked' }
+      - name: Record the sharing tray lifecycle with an original shared archive
+        timeout-minutes: 8
+        shell: pwsh
+        env:
+          PROOF_SHA: ${{ github.sha }}
+        run: |
+          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary "$env:PACKAGED_BINARY" --package-receipt "$env:RUNNER_TEMP/native-desktop/package.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop" --tray-opt-in --tray-transfer --tray-controls
+          if ($LASTEXITCODE) { throw 'Recorded desktop proof blocked; inspect distinct acceptance states' }
+      - name: Retain recording and receipts without release publication
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: recorded-windows-desktop-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-desktop
+          if-no-files-found: error
+          retention-days: 7
