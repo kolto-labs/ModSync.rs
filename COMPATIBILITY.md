@@ -3516,6 +3516,13 @@ legacy Linux registration entry point delegates to those ownership checks. macOS
 URL events feed the bounded shared admission route. These platform changes have
 source review only; native registration, delivery and package launch remain open.
 
+Windows stores an ordinary drive or UNC executable path for the protocol command
+and icon after checking that it resolves to the canonical package executable.
+The ownership record still uses the canonical path. Registering again repairs
+an exact legacy registration owned by the same package and channel. If Windows
+cannot resolve the ordinary spelling to that executable, move the package to an
+ordinary path and register again.
+
 The current editor supports explicit diagnostic-by-diagnostic draft resolution
 with retained original provenance and normalized authoring identities. Ordinary
 edits invalidate reviews, including generated descendants in component
