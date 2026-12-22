@@ -45,7 +45,7 @@ The retail qualification workflow verifies those inputs separately.
 
 ## Run original templates from fullrun
 
-Open **Qualify retail guide installs** (`fullrun.yml`) and choose
+Open **Run guide installation qualification** (`fullrun.yml`) and choose
 `operation=template` with `game=both`, `k1`, or `k2`. This runs the same
 template comparison as the PR check. It installs the pinned `kq-cli` through
 Cargo with `--locked`, generates each selected game root on a GitHub-hosted
@@ -55,7 +55,7 @@ guide revision, and application mode inputs apply to `full` and `install`.
 
 ## Retail guides
 
-Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
+Dispatch **Run guide installation qualification** (`fullrun.yml`) on a reviewed engine
 revision. Both dispatch operations, `full` and `install`, acquire inputs,
 build the chosen applications, install, and compare. The default covers both
 games and both application routes. Choose `install_profile=exhaustive`

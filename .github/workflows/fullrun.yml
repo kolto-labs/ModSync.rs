@@ -1,4 +1,4 @@
-name: Qualify retail guide installs
+name: Run guide installation qualification
 on:
   workflow_dispatch:
     inputs:
