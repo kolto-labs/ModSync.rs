@@ -19,12 +19,48 @@ pub struct Options {
     pub max_expanded_bytes: Option<u64>,
 }
 
-pub struct Entry {
+pub struct Entry<F = tempfile::NamedTempFile> {
     pub path: PathBuf,
-    pub file: Arc<tempfile::NamedTempFile>,
+    pub file: Arc<F>,
     pub mode: Option<u32>,
     /// Authored modification time, when the decoder exposes one.
     pub modified: Option<SystemTime>,
+}
+
+pub(crate) struct ScratchFile {
+    path: tempfile::TempPath,
+    _directory: Option<Arc<tempfile::TempDir>>,
+}
+
+impl ScratchFile {
+    pub(crate) fn from_temp(file: tempfile::NamedTempFile) -> Self {
+        Self {
+            path: file.into_temp_path(),
+            _directory: None,
+        }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.path.as_ref()
+    }
+}
+
+impl AsRef<Path> for ScratchFile {
+    fn as_ref(&self) -> &Path {
+        self.path()
+    }
+}
+
+enum StoredEntry {
+    Open(Entry),
+    Closed(Entry<ScratchFile>),
+}
+
+enum SpoolMode<'a> {
+    None,
+    Open,
+    Selected(&'a Selection<'a>),
+    Closed,
 }
 
 struct Output<'a> {
@@ -34,10 +70,27 @@ struct Output<'a> {
     limit: u64,
     total: u64,
     names: BTreeSet<String>,
-    original_entries: Option<Vec<OriginalEntry>>,
+    original_entries: Option<OriginalInventory>,
     original_name_bytes: usize,
-    files: Vec<Entry>,
+    files: Vec<StoredEntry>,
 }
+
+type NameFilter = fn(&Path, bool) -> bool;
+
+struct OriginalInventory {
+    entries: Vec<OriginalEntry>,
+    filter: NameFilter,
+}
+
+struct Selection<'a> {
+    paths: &'a BTreeSet<PathBuf>,
+    member_limit: u64,
+}
+
+fn all_names(_: &Path, _: bool) -> bool {
+    true
+}
+
 impl Output<'_> {
     fn name(&mut self, name: &str, mode: Option<u32>, directory: bool) -> Result<PathBuf> {
         ensure!(
@@ -60,7 +113,9 @@ impl Output<'_> {
                 .insert(path.to_string_lossy().replace('\\', "/").to_lowercase()),
             "Duplicate archive entry: {name}"
         );
-        if let Some(entries) = &mut self.original_entries {
+        if let Some(inventory) = &mut self.original_entries
+            && (inventory.filter)(&path, directory)
+        {
             // Only callers requesting authored names incur this inventory's
             // allocation and additional budget. Existing list/unpack/verify
             // callers keep their established admission rules and storage.
@@ -72,16 +127,19 @@ impl Output<'_> {
                 self.original_name_bytes <= 16 * 1024 * 1024,
                 "Archive original-name inventory exceeds 16 MiB budget"
             );
-            entries.push(OriginalEntry {
+            inventory.entries.push(OriginalEntry {
                 path: path.to_string_lossy().replace('\\', "/"),
                 is_directory: directory,
             });
         }
         Ok(path)
     }
-    fn temp(&self) -> Result<tempfile::NamedTempFile> {
+    fn temp(&self, directory: Option<&tempfile::TempDir>) -> Result<tempfile::NamedTempFile> {
         let mut builder = tempfile::Builder::new();
         builder.prefix("modsync-entry-");
+        if let Some(directory) = directory {
+            return Ok(builder.tempfile_in(directory.path())?);
+        }
         Ok(match &self.options.scratch_dir {
             Some(dir) => builder.tempfile_in(dir)?,
             None => builder.tempfile()?,
@@ -93,9 +151,17 @@ impl Output<'_> {
         mode: Option<u32>,
         modified: Option<SystemTime>,
         reader: &mut dyn Read,
+        selected: Option<&Selection<'_>>,
+        directory: Option<&Arc<tempfile::TempDir>>,
     ) -> Result<()> {
         let path = self.name(name, mode, false)?;
-        let mut temp = if self.spool { Some(self.temp()?) } else { None };
+        let mut temp = if self.spool && selected.is_none_or(|entries| entries.paths.contains(&path))
+        {
+            Some(self.temp(directory.map(Arc::as_ref))?)
+        } else {
+            None
+        };
+        let mut member_bytes = 0;
         let mut buffer = [0u8; 64 * 1024];
         loop {
             ensure!(
@@ -115,18 +181,48 @@ impl Output<'_> {
                 "Archive exceeds expanded-byte budget or available scratch space"
             );
             if let Some(file) = &mut temp {
+                if let Some(selection) = selected {
+                    member_bytes += n as u64;
+                    ensure!(
+                        member_bytes <= selection.member_limit,
+                        "Selected archive member exceeds its byte budget"
+                    );
+                }
                 file.write_all(&buffer[..n])?;
             }
         }
         if let Some(file) = temp {
-            self.files.push(Entry {
+            self.store(path, file, mode, modified, directory);
+        }
+        Ok(())
+    }
+
+    fn store(
+        &mut self,
+        path: PathBuf,
+        file: tempfile::NamedTempFile,
+        mode: Option<u32>,
+        modified: Option<SystemTime>,
+        directory: Option<&Arc<tempfile::TempDir>>,
+    ) {
+        self.files.push(if let Some(directory) = directory {
+            StoredEntry::Closed(Entry {
+                path,
+                file: Arc::new(ScratchFile {
+                    path: file.into_temp_path(),
+                    _directory: Some(Arc::clone(directory)),
+                }),
+                mode,
+                modified,
+            })
+        } else {
+            StoredEntry::Open(Entry {
                 path,
                 file: Arc::new(file),
                 mode,
                 modified,
-            });
-        }
-        Ok(())
+            })
+        });
     }
 }
 
@@ -136,7 +232,61 @@ pub fn unpack(
     options: &Options,
     cancelled: &AtomicBool,
 ) -> Result<Vec<Entry>> {
-    process(path, name, options, cancelled, true, false).map(|result| result.files)
+    process(path, name, options, cancelled, SpoolMode::Open, None)?.open_entries()
+}
+
+pub(crate) fn unpack_closed(
+    path: &Path,
+    name: &Path,
+    options: &Options,
+    cancelled: &AtomicBool,
+) -> Result<Vec<Entry<ScratchFile>>> {
+    process(path, name, options, cancelled, SpoolMode::Closed, None)?.closed_entries()
+}
+
+/// Verify the whole archive and list a subset of its authored member names.
+pub(crate) fn list_selected(
+    path: &Path,
+    name: &Path,
+    options: &Options,
+    cancelled: &AtomicBool,
+    filter: NameFilter,
+) -> Result<Vec<OriginalEntry>> {
+    process(
+        path,
+        name,
+        options,
+        cancelled,
+        SpoolMode::None,
+        Some(filter),
+    )
+    .map(|result| result.original_entries)
+}
+
+/// Verify the whole archive, but spool only the selected validated member paths.
+pub(crate) fn unpack_selected(
+    path: &Path,
+    name: &Path,
+    options: &Options,
+    cancelled: &AtomicBool,
+    selected: &BTreeSet<PathBuf>,
+    member_limit: u64,
+    filter: NameFilter,
+) -> Result<(Vec<Entry>, Vec<OriginalEntry>)> {
+    let selection = Selection {
+        paths: selected,
+        member_limit,
+    };
+    let mut result = process(
+        path,
+        name,
+        options,
+        cancelled,
+        SpoolMode::Selected(&selection),
+        Some(filter),
+    )?;
+    let inventory = std::mem::take(&mut result.original_entries);
+    Ok((result.open_entries()?, inventory))
 }
 /// Unpack regular files like [`unpack`] and also return explicit directory
 /// entries from the archive as validated relative paths.
@@ -145,10 +295,17 @@ pub(crate) fn unpack_with_directories(
     name: &Path,
     options: &Options,
     cancelled: &AtomicBool,
-) -> Result<(Vec<Entry>, Vec<PathBuf>)> {
-    let result = process(path, name, options, cancelled, true, true)?;
+) -> Result<(Vec<Entry<ScratchFile>>, Vec<PathBuf>)> {
+    let mut result = process(
+        path,
+        name,
+        options,
+        cancelled,
+        SpoolMode::Closed,
+        Some(all_names),
+    )?;
     let mut directories = Vec::new();
-    for entry in result.original_entries {
+    for entry in std::mem::take(&mut result.original_entries) {
         if entry.is_directory {
             let relative = literal_relative(entry.path.trim_end_matches('/'))?;
             if !relative.as_os_str().is_empty() {
@@ -156,10 +313,10 @@ pub(crate) fn unpack_with_directories(
             }
         }
     }
-    Ok((result.files, directories))
+    Ok((result.closed_entries()?, directories))
 }
 pub fn verify(path: &Path, name: &Path, options: &Options, cancelled: &AtomicBool) -> Result<()> {
-    process(path, name, options, cancelled, false, false).map(|_| ())
+    process(path, name, options, cancelled, SpoolMode::None, None).map(|_| ())
 }
 /// Verify like [`verify`] and return every entry name (lowercase, `/`-separated),
 /// without spooling any entry to scratch storage.
@@ -169,7 +326,7 @@ pub fn list(
     options: &Options,
     cancelled: &AtomicBool,
 ) -> Result<BTreeSet<String>> {
-    process(path, name, options, cancelled, false, false).map(|result| result.names)
+    process(path, name, options, cancelled, SpoolMode::None, None).map(|result| result.names)
 }
 
 /// Verified entry names with authored case retained and `/` separators. Like
@@ -187,7 +344,7 @@ pub fn list_original(
 }
 
 /// Retain explicit directory/file kind for reference archive-path matching.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct OriginalEntry {
     pub(crate) path: String,
     pub(crate) is_directory: bool,
@@ -199,15 +356,44 @@ pub(crate) fn list_original_with_size(
     options: &Options,
     cancelled: &AtomicBool,
 ) -> Result<(Vec<OriginalEntry>, u64)> {
-    process(path, name, options, cancelled, false, true)
-        .map(|result| (result.original_entries, result.expanded_bytes))
+    process(
+        path,
+        name,
+        options,
+        cancelled,
+        SpoolMode::None,
+        Some(all_names),
+    )
+    .map(|result| (result.original_entries, result.expanded_bytes))
 }
 
 struct ProcessResult {
-    files: Vec<Entry>,
+    files: Vec<StoredEntry>,
     names: BTreeSet<String>,
     original_entries: Vec<OriginalEntry>,
     expanded_bytes: u64,
+}
+
+impl ProcessResult {
+    fn open_entries(self) -> Result<Vec<Entry>> {
+        self.files
+            .into_iter()
+            .map(|entry| match entry {
+                StoredEntry::Open(entry) => Ok(entry),
+                StoredEntry::Closed(_) => bail!("Expected open archive scratch member"),
+            })
+            .collect()
+    }
+
+    fn closed_entries(self) -> Result<Vec<Entry<ScratchFile>>> {
+        self.files
+            .into_iter()
+            .map(|entry| match entry {
+                StoredEntry::Closed(entry) => Ok(entry),
+                StoredEntry::Open(_) => bail!("Expected closed archive scratch member"),
+            })
+            .collect()
+    }
 }
 const RAR_HOST_UNIX: u32 = 3;
 
@@ -336,14 +522,19 @@ fn process(
     name: &Path,
     options: &Options,
     cancelled: &AtomicBool,
-    spool: bool,
-    original_inventory: bool,
+    spool_mode: SpoolMode<'_>,
+    original_inventory: Option<NameFilter>,
 ) -> Result<ProcessResult> {
     ensure!(
         !cancelled.load(Ordering::Relaxed),
         "Archive operation cancelled"
     );
-    let available = if spool {
+    let spool = !matches!(spool_mode, SpoolMode::None);
+    let selected = match spool_mode {
+        SpoolMode::Selected(entries) => Some(entries),
+        _ => None,
+    };
+    let available = if spool && selected.is_none() {
         fs2::available_space(
             options
                 .scratch_dir
@@ -352,6 +543,21 @@ fn process(
         )?
     } else {
         u64::MAX
+    };
+    let directory = if matches!(spool_mode, SpoolMode::Closed) {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("modsync-spool-");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        Some(Arc::new(match &options.scratch_dir {
+            Some(path) => builder.tempdir_in(path)?,
+            None => builder.tempdir()?,
+        }))
+    } else {
+        None
     };
     let mut output = Output {
         options,
@@ -363,7 +569,10 @@ fn process(
             .min(available),
         total: 0,
         names: BTreeSet::new(),
-        original_entries: original_inventory.then(Vec::new),
+        original_entries: original_inventory.map(|filter| OriginalInventory {
+            entries: Vec::new(),
+            filter,
+        }),
         original_name_bytes: 0,
         files: Vec::new(),
     };
@@ -415,10 +624,14 @@ fn process(
                 output.total <= output.limit,
                 "Archive exceeds expanded-byte budget or available scratch space"
             );
-            if spool {
+            if spool && selected.is_none_or(|entries| entries.paths.contains(&path)) {
+                ensure!(
+                    selected.is_none_or(|entries| size <= entries.member_limit),
+                    "Selected archive member exceeds its byte budget"
+                );
                 // Native UnRAR opens output exclusively on Windows. Keep path ownership,
                 // but release our handle before asking the decoder to create the file.
-                let temp_path = output.temp()?.into_temp_path();
+                let temp_path = output.temp(directory.as_deref())?.into_temp_path();
                 archive = entry.extract_to(&temp_path)?;
                 let meta = std::fs::symlink_metadata(&temp_path)?;
                 ensure!(
@@ -436,12 +649,7 @@ fn process(
                 } else {
                     None
                 };
-                output.files.push(Entry {
-                    path,
-                    file: Arc::new(temp),
-                    mode,
-                    modified,
-                });
+                output.store(path, temp, mode, modified, directory.as_ref());
             } else {
                 archive = entry.test()?;
             }
@@ -457,7 +665,14 @@ fn process(
                 output.name(&name, mode, true)?;
             } else {
                 let modified = timestamps::zip(&entry)?;
-                output.add(&name, mode, modified, &mut entry)?;
+                output.add(
+                    &name,
+                    mode,
+                    modified,
+                    &mut entry,
+                    selected,
+                    directory.as_ref(),
+                )?;
             }
         }
     } else if signature.starts_with(b"7z\xBC\xAF\x27\x1C") || signature.starts_with(b"MZ") {
@@ -481,7 +696,14 @@ fn process(
                             .has_last_modified_date
                             .then(|| timestamps::windows(u64::from(entry.last_modified_date)))
                             .transpose()?;
-                        output.add(entry.name(), mode, modified, reader)?;
+                        output.add(
+                            entry.name(),
+                            mode,
+                            modified,
+                            reader,
+                            selected,
+                            directory.as_ref(),
+                        )?;
                     }
                     Ok(())
                 })();
@@ -515,7 +737,7 @@ fn process(
         }
         let mut reader = std::io::Cursor::new(prefix).chain(gzip);
         if is_tar {
-            read_tar(&mut reader, &mut output)?;
+            read_tar(&mut reader, &mut output, selected, directory.as_ref())?;
             // Consume the gzip trailer, including its CRC.
             std::io::copy(&mut reader, &mut std::io::sink())?;
         } else {
@@ -523,7 +745,14 @@ fn process(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .ok_or_else(|| anyhow::anyhow!("GZip needs a filename"))?;
-            output.add(name, None, modified, &mut reader)?;
+            output.add(
+                name,
+                None,
+                modified,
+                &mut reader,
+                selected,
+                directory.as_ref(),
+            )?;
         }
     } else if has_tar_magic(&signature)
         || name
@@ -531,7 +760,7 @@ fn process(
             .is_some_and(|e| e.eq_ignore_ascii_case("tar"))
     {
         ensure!(valid_tar_header(&signature), "Invalid TAR header");
-        read_tar(file, &mut output)?;
+        read_tar(file, &mut output, selected, directory.as_ref())?;
     } else {
         bail!(
             "Unsupported archive signature. ZIP, 7z, RAR, TAR and GZip are supported. Only embedded 7z SFX payloads are decoded; executables are never run as archives."
@@ -540,7 +769,10 @@ fn process(
     Ok(ProcessResult {
         files: output.files,
         names: output.names,
-        original_entries: output.original_entries.unwrap_or_default(),
+        original_entries: output
+            .original_entries
+            .map(|inventory| inventory.entries)
+            .unwrap_or_default(),
         expanded_bytes: output.total,
     })
 }
@@ -603,7 +835,12 @@ pub(crate) fn verify_acquired(
     Ok(())
 }
 
-fn read_tar(reader: impl Read, output: &mut Output<'_>) -> Result<()> {
+fn read_tar(
+    reader: impl Read,
+    output: &mut Output<'_>,
+    selected: Option<&Selection<'_>>,
+    directory: Option<&Arc<tempfile::TempDir>>,
+) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     for entry in archive.entries()? {
         let mut entry = entry?;
@@ -622,7 +859,7 @@ fn read_tar(reader: impl Read, output: &mut Output<'_>) -> Result<()> {
             output.name(&name, mode, true)?;
         } else {
             let modified = Some(timestamps::unix(entry.header().mtime()?)?);
-            output.add(&name, mode, modified, &mut entry)?;
+            output.add(&name, mode, modified, &mut entry, selected, directory)?;
         }
     }
     Ok(())
