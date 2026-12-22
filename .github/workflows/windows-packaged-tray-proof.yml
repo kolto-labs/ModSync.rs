@@ -3,6 +3,7 @@ on:
   push:
     branches: [codex/modsync-packaged-windows-launcher]
     paths:
+      - .github/workflows/windows-packaged-tray-proof.yml
       - .github/workflows/windows-desktop-proof.yml
       - tools/modsync-ci/windows_desktop_proof.py
 permissions:
@@ -12,8 +13,8 @@ concurrency:
   group: recorded-windows-desktop-${{ github.ref }}
   cancel-in-progress: false
 env:
-  APP_SHA: c6f1e1268c0d7fc3e2cccb3c8f16b10eff8b3d6a
-  PACKAGE_RUN: '50946785924'
+  APP_SHA: 63b74a683daf244d18be410a928c87d5453450ca
+  PACKAGE_RUN: '50969773605'
   PACKAGE_ATTEMPT: '1'
   PACKAGE_TARGET: x86_64-pc-windows-msvc
 jobs:
