@@ -38,6 +38,8 @@ string reference in a 2DA read from a generated BIF. It also supplies
 the indexed global catalog to each patcher and checks that the new
 variable lands after every projected row. A separate edit uses the last
 projected `spells.2da` row from K1's global RIM or K2's KEY/BIF index.
+The guide also replaces a kq-generated MP3 with a different original tone
+in `streammusic` and compares the installed bytes with the archive's input.
 The comparison requires every other file and module member to stay unchanged.
 
 The fixture uses authored names and values for these patch targets.
