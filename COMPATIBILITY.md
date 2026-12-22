@@ -11,9 +11,10 @@ desktop wizard with OdyPatcher and native HoloPatcher. The desktop lane
 verifies validation, snapshot confirmation, and guide completion.
 
 The guide copies and moves two archived notices, copies a hash-pinned
-top-level loose notice, changes a camera distance, and
-updates the Comments field in `study.mod`. It also appends original TLK
-text and puts its string reference into a 2DA from a generated BIF.
+top-level loose notice, replaces an original MP3, changes a camera
+distance, and updates the Comments field in `study.mod`. It also appends
+original TLK text and puts its string reference into a 2DA from a
+generated BIF.
 Another generated module exercises indexed room, instance, and dialogue
 edits and replaces an NCS member. The patcher also compiles an original
 NSS source using the generated script interface. Each lane checks the
@@ -5733,3 +5734,11 @@ ID when available. ModSync still validates a fresh file log when present. When
 neither file exists, the stdout log requires HoloPatcher's zero-error completion
 summary, a successful exit, and process settlement. Failed runs retain
 diagnostics and follow the same checkpoint recovery requirements.
+
+### Checkpoint resume selection order
+
+`checkpoint resume` uses the selection flags from its own subcommand. When a
+guide component matches `--add-category` and is named in `--deselect`, the order
+of those flags determines the final selection, just as it does for `install`.
+The checkpoint store still verifies the committed prefix before replaying the
+rest of the guide.
