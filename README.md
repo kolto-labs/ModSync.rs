@@ -95,23 +95,14 @@ To select an external OdyPatcher executable explicitly, run
 
 ```sh
 modsync install --input guide.toml --game-dir /path/to/game --source-dir /path/to/mods \
-  --patcher-engine ody-patcher --patcher /path/to/odypatcher
+  --patcher-engine ody-patcher --patcher /path/to/odypatcher --allow-processes
 ```
 
 Use `--patcher-engine holo-patcher` or `--patcher-engine k-patcher` for those
 backends. `--patcher` takes precedence over the executable saved for the selected
 backend. Invalid configured paths fail with the path and cause in the error.
-An executable supplied directly to `install --patcher` must be outside the
-game, mod and recovery trees. The flag authorizes that executable for
-`Patcher` steps. Guide-authored `Execute` and `Run`, mod-packaged installers,
-and executables discovered or loaded from saved settings require
-`--allow-processes`. The linked library runs within ModSync.
-
-For an explicitly supplied HoloPatcher executable, the CLI retains a bounded
-process receipt in the recovery directory beside the game. A fresh
-`installlog.rtf` or `installlog.txt` takes precedence. If neither file exists,
-HoloPatcher's stdout can supply the install log when it reports a successful
-installation.
+External execution requires `--allow-processes`. The linked library runs within
+ModSync and needs no external-process permission.
 
 The production CI workflow is configured to compile and lint the library and CLI
 with both feature configurations. `--no-default-features` disables the desktop feature.
@@ -153,12 +144,9 @@ The pinned C# fixtures in `tests/fixtures/csharp` run in normal Cargo tests. On 
 To draft and inspect instructions without installing:
 
 ```sh
-cargo run -- convert guide.md draft.json --draft-corrected --format json
+cargo run -- convert guide.md draft.json --parse-directions
 cargo run -- convert draft.json reviewed.toml --review-draft <component-guid>
 ```
-
-Use `--parse-directions` when reproducing the pinned reference output for an
-existing guide recipe. Both modes require review of generated steps.
 
 Drafts inferred from exactly one local archive record that archive's SHA-256. `convert draft.json reviewed.toml --source-path <archive-folder> --review-verified-drafts` clears review only for drafts whose stored instructions a fresh replay of that archive reproduces exactly (no gaps, no authored edits, no prose drafts; a method-bound draft qualifies only when it is a method-only `Loose-File` or single-run `TSLPatcher`/`HoloPatcher` binding that `--resolved-archives` produced and a fresh binding replay reproduces), records a `Verification` receipt, and prints `{cleared, skipped}` on stderr. Everything else stays fenced.
 

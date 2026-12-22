@@ -340,7 +340,7 @@ pub fn diagnostics_report(
         report.push_str(&text);
         report.push('\n');
     };
-    line(format!("ModSync.rs {}", env!("MODSYNC_VERSION")));
+    line(format!("ModSync.rs {}", env!("CARGO_PKG_VERSION")));
     line(format!(
         "Platform: {} {} ({})",
         std::env::consts::OS,

@@ -389,7 +389,7 @@ impl Store {
             ancestor_shells,
             file_count: count,
             total_bytes: bytes,
-            creator: concat!("ModSync.rs/", env!("MODSYNC_VERSION")).into(),
+            creator: concat!("ModSync.rs/", env!("CARGO_PKG_VERSION")).into(),
             origin: super::persistence::writer_origin()?.into(),
         };
         let head = Head {

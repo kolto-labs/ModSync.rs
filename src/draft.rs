@@ -390,8 +390,8 @@ fn validate_component_review(value: &serde_json::Value) -> anyhow::Result<()> {
 /// recipes bind to that output as the identity of their source guide, and a guide
 /// opened for install is drafted the same way, so this output must not change.
 /// `Corrected` is used by the desktop "Draft instructions from prose" button
-/// and `convert --draft-corrected`. Reviewed recipes and C# CLI parity still
-/// use `Pinned`.
+/// (`src/ui.rs`), while `convert --parse-directions` keeps `Pinned` so reviewed
+/// recipes and C# CLI parity remain intact.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
     Pinned,

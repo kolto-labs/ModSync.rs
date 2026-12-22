@@ -76,9 +76,6 @@ impl Drop for EditorWorker {
     }
 }
 impl State {
-    pub(super) fn has_draft(&self) -> bool {
-        self.draft.is_some() || self.preview.is_some() || self.easy.session.is_some()
-    }
     pub(super) fn settled(&self) -> bool {
         self.worker.is_none()
     }
@@ -345,7 +342,6 @@ impl App {
 
     fn editor_accept_guide(&mut self, edited: modsync::Guide) {
         self.guide = Some(edited);
-        self.downloads.unsaved_records = true;
         self.guide_generation = self.guide_generation.wrapping_add(1);
         self.invalidate_validation();
         self.completion = Default::default();

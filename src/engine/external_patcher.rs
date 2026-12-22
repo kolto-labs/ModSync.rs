@@ -25,7 +25,7 @@ impl Engine {
             "External observation requires explicit real-disk execution"
         );
         ensure!(
-            self.settings.allow_processes || self.has_operator_holo(),
+            self.settings.allow_processes,
             "Original external backend requires --allow-processes"
         );
         ensure!(
@@ -95,10 +95,6 @@ impl Engine {
             Some(value) => value.native_path().context("HoloPatcher program missing")?,
             None => executable.as_path(),
         };
-        let operator_holo = self.has_operator_holo();
-        if operator_holo {
-            operator_patcher::check_program(runner_program, &self.settings.roots)?;
-        }
         let executable_identity =
             backend_contract::file_identity(&executable, &self.settings.cancelled)?;
         let executable_sha = executable_identity["sha256"]
@@ -249,54 +245,32 @@ impl Engine {
             ),
         });
         session.mark_submitted();
-        let result = self.run_external_command(command, operator_holo);
+        let result = self.run_external_command(command);
         let quiescence = session.finish(
             result
                 .as_ref()
                 .is_ok_and(|receipt| receipt.no_child_started || receipt.process_group_quiescent),
         );
         request["writerQuiescenceVerified"] = quiescence.is_ok().into();
-        let mut operator_log = None;
-        match &result {
-            Ok(receipt) => {
-                request["processReceipt"] = serde_json::json!({
-                    "exitCode": receipt.exit_code,
-                    "cancelled": receipt.cancelled,
-                    "failure": receipt.failure,
-                    "processGroupQuiescent": receipt.process_group_quiescent,
-                    "noChildStarted": receipt.no_child_started,
-                });
-                if operator_holo {
-                    operator_log = Some(
-                        self.record_operator_holo(
-                            receipt,
-                            base,
-                            quiescence.is_ok() && receipt.process_group_quiescent,
-                            emit,
-                        )
-                        .and_then(|receipt| {
-                            request["operatorReceiptPath"] = serde_json::to_value(&receipt.path)?;
-                            receipt.install_log()
-                        }),
-                    );
-                } else {
-                    request["processReceipt"]["stdout"] = receipt.stdout.as_str().into();
-                    request["processReceipt"]["stderr"] = receipt.stderr.as_str().into();
-                    for output in [&receipt.stdout, &receipt.stderr] {
-                        if !output.is_empty() {
-                            emit(Event {
-                                component: source.component_guid().to_owned(),
-                                step: source.operation_index() + 1,
-                                message: output.clone(),
-                            });
-                        }
-                    }
+        if let Ok(receipt) = &result {
+            request["processReceipt"] = serde_json::json!({ "exitCode": receipt.exit_code,
+                "cancelled": receipt.cancelled, "failure": receipt.failure, "stdout": receipt.stdout,
+                "stderr": receipt.stderr, "processGroupQuiescent": receipt.process_group_quiescent,
+                "noChildStarted": receipt.no_child_started });
+            for output in [&receipt.stdout, &receipt.stderr] {
+                if !output.is_empty() {
+                    emit(Event {
+                        component: source.component_guid().to_owned(),
+                        step: source.operation_index() + 1,
+                        message: output.clone(),
+                    });
                 }
             }
-            Err(error) => request["processError"] = format!("{error:#}").into(),
+        } else if let Err(error) = &result {
+            request["processError"] = format!("{error:#}").into();
         }
         let log = if quiescence.is_ok() {
-            let captured = operator_log.unwrap_or_else(|| patcher_install_log(base));
+            let captured = patcher_install_log(base);
             match &captured {
                 Ok((path, content)) => {
                     request["installLog"] = serde_json::json!({"path": path,
