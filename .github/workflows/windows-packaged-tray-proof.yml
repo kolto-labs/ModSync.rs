@@ -1,7 +1,7 @@
-name: Native Windows packaged GUI launcher proof
+name: Native Windows x86 packaged GUI launcher proof
 on:
   push:
-    branches: [codex/modsync-packaged-windows-launcher]
+    branches: [codex/modsync-packaged-windows-x86]
     paths:
       - .github/workflows/windows-desktop-proof.yml
       - tools/modsync-ci/windows_desktop_proof.py
@@ -15,10 +15,10 @@ env:
   APP_SHA: c6f1e1268c0d7fc3e2cccb3c8f16b10eff8b3d6a
   PACKAGE_RUN: '50946785924'
   PACKAGE_ATTEMPT: '1'
-  PACKAGE_TARGET: x86_64-pc-windows-msvc
+  PACKAGE_TARGET: i686-pc-windows-msvc
 jobs:
   desktop:
-    if: github.ref == 'refs/heads/codex/modsync-packaged-windows-launcher'
+    if: github.ref == 'refs/heads/codex/modsync-packaged-windows-x86'
     runs-on: windows-2025
     timeout-minutes: 65
     steps:
@@ -28,7 +28,7 @@ jobs:
           PROOF_SHA: ${{ github.sha }}
         run: |
           if ($env:PROOF_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:PROOF_SHA -cne $env:GITHUB_SHA -or $env:GITHUB_WORKFLOW_SHA -cne $env:GITHUB_SHA) { throw 'Proof workflow source mismatch' }
-          if ($env:RUNNER_ARCH -cne 'X64') { throw 'Requires Windows x64' }
+          if ($env:RUNNER_ARCH -cne 'X64') { throw 'Requires x64 Windows for the WoW64 desktop replay' }
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: ${{ github.sha }}
@@ -86,13 +86,13 @@ jobs:
           Invoke-WebRequest -Uri $url -OutFile $archive -TimeoutSec 120
           if ((Get-FileHash $archive -Algorithm SHA256).Hash -ine $expected) { throw 'Software renderer archive checksum mismatch' }
           $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe'
-          & $sevenZip x $archive "-o$stage" 'x64/opengl32.dll' 'x64/libgallium_wgl.dll' 'x64/libglapi.dll' 'x64/libEGL.dll' 'x64/libGLESv2.dll' -y
+          & $sevenZip x $archive "-o$stage" 'x86/opengl32.dll' 'x86/libgallium_wgl.dll' 'x86/libEGL.dll' 'x86/libGLESv2.dll' -y
           if ($LASTEXITCODE -ne 0) { throw 'Software renderer extraction failed' }
           foreach ($required in @('opengl32.dll', 'libgallium_wgl.dll')) {
-            if (!(Test-Path -LiteralPath (Join-Path "$stage/x64" $required))) { throw "Missing software renderer DLL $required" }
+            if (!(Test-Path -LiteralPath (Join-Path "$stage/x86" $required))) { throw "Missing software renderer DLL $required" }
           }
           $libraryRoot = Split-Path -Parent $env:PACKAGED_BINARY
-          $libraries = @(Get-ChildItem -LiteralPath "$stage/x64" -File | ForEach-Object {
+          $libraries = @(Get-ChildItem -LiteralPath "$stage/x86" -File | ForEach-Object {
             $target = Join-Path $libraryRoot $_.Name
             Copy-Item -LiteralPath $_.FullName -Destination $target
             @{file=$_.Name; sha256=(Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant()}
