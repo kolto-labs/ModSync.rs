@@ -10,8 +10,12 @@ RIM/ERF member names in each fresh root. Each edition runs the CLI and
 desktop wizard with OdyPatcher and native HoloPatcher. The desktop lane
 verifies validation, snapshot confirmation, and guide completion.
 
-The guide copies and moves two notices, replaces an original MP3, changes a
-camera distance, and updates the Comments field in `study.mod`. It also
+The guide copies and moves two notices, changes a camera distance, and
+updates the Comments field in `study.mod`. Its MP3 replacement uses
+`ExtractTo` to unpack the archive into a fresh component-owned slot and
+`CopyFile` to replace an existing game file with a differently named
+archive member. Each lane checks the installed bytes and the retained
+source in the slot. The guide also
 appends original TLK text and puts its string reference into a 2DA from
 a generated BIF.
 Another generated module exercises indexed room, instance, and dialogue
