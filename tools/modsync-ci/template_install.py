@@ -21,6 +21,7 @@ FIXTURE_TABLE = "fixture_strings.2da"
 GLOBAL_CATALOG = "globalcat.2da"
 SPELL_TABLE = "spells.2da"
 SPELL_LABEL = "MS_FIXTURE_SPELL"
+FIXTURE_AUDIO = Path("streammusic/study_fixture_tone.mp3")
 FIXTURE_GLOBAL = "MS_FIXTURE_READY"
 FIXTURE_SCRIPT = "fixture_hook.ncs"
 COMPILE_SOURCE = "fixture_compile.nss"
@@ -126,7 +127,7 @@ class StructuredPatch:
 
 def overlay_fixture(layout: dict, game: str) -> None:
     """Add the original guide's patch targets to the projected inventory."""
-    layout["files"].extend([FIXTURE_MODULE, FIXTURE_BIF])
+    layout["files"].extend([FIXTURE_MODULE, FIXTURE_BIF, FIXTURE_AUDIO.as_posix()])
     fixture_bif_members = [FIXTURE_TABLE]
     if not any(name.casefold() == "nwscript.nss"
                for members in layout.get("bif_members", {}).values() for name in members):
@@ -415,7 +416,9 @@ def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dic
     return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
-def make_mod(work: Path, original_area: bytes, structured: StructuredPatch | None) -> tuple[Path, Path]:
+def make_mod(
+    work: Path, original_area: bytes, structured: StructuredPatch | None, audio: bytes | None,
+) -> tuple[Path, Path]:
     mods = work / "mods"
     mods.mkdir()
     archive = mods / (ARCHIVE + ".zip")
@@ -435,6 +438,16 @@ label={SPELL_LABEL}
         **{"notices/" + name: data for _, name, data in NOTICES},
         **({"tslpatchdata/" + name: data for name, data in structured.members.items()} if structured else {}),
     }
+    audio_instructions = []
+    if audio is not None:
+        audio_member = f"music/{FIXTURE_AUDIO.name}"
+        members[audio_member] = audio
+        audio_instructions.append({
+            "Action": "Copy",
+            "Source": [f"<<modDirectory>>/{ARCHIVE}/{audio_member}"],
+            "Destination": f"<<gameDirectory>>/{FIXTURE_AUDIO.parent.as_posix()}",
+            "Overwrite": True,
+        })
     # Fix ZIP timestamps and permissions so the same source produces the same archive.
     with zipfile.ZipFile(archive, "x") as bundle:
         for name, data in members.items():
@@ -465,6 +478,7 @@ label={SPELL_LABEL}
                             }
                             for action, name, _ in NOTICES
                         ),
+                        *audio_instructions,
                         {
                             "Action": "Patcher",
                             "Source": ["<<modDirectory>>/" + ARCHIVE],
@@ -640,7 +654,15 @@ def install(args: argparse.Namespace) -> None:
         prepare_structured(args.kq, work, game, before_module, structured_layout)
         if structured_layout is not None else None
     )
-    guide, archive = make_mod(work, (before_module / AREA).read_bytes(), structured)
+    audio = None
+    if structured is not None:
+        audio = (Path(__file__).parent / "fixtures" / "ci" / "original-replacement-tone.mp3").read_bytes()
+        original_audio = (game / FIXTURE_AUDIO).read_bytes()
+        if len(original_audio) < 2 or original_audio[0] != 0xFF or original_audio[1] & 0xE0 != 0xE0:
+            raise ValueError("expected a raw MPEG frame at the generated audio path")
+        if original_audio == audio:
+            raise ValueError("expected the replacement audio to differ from the fixture baseline")
+    guide, archive = make_mod(work, (before_module / AREA).read_bytes(), structured, audio)
     log = work / "install.log"
     desktop_receipt = None
     if args.mode == "gui":
@@ -685,6 +707,11 @@ def install(args: argparse.Namespace) -> None:
         if extracted.is_file() != (action == "Copy"):
             raise ValueError(f"{action} left unexpected source state for {name}")
     fixture_files = verify_structured(args.kq, game, work, structured) if structured else {}
+    if audio is not None:
+        if (game / FIXTURE_AUDIO).read_bytes() != audio:
+            raise ValueError("expected installed audio to match the original replacement byte for byte")
+        fixture_files[FIXTURE_AUDIO.as_posix()] = hashlib.sha256(audio).hexdigest()
+
     installed = game_manifest(game)
     expected_files = {
         **manifest,
@@ -730,6 +757,9 @@ def install(args: argparse.Namespace) -> None:
         receipt["spell_table_sha256"] = fixture_files["override/" + SPELL_TABLE]
         receipt["spell_source"] = structured.spell_source
         receipt["spell_row_label"] = structured.spells[-1]["_row"]
+        receipt["audio_before_sha256"] = manifest[FIXTURE_AUDIO.as_posix()]
+        receipt["audio_after_sha256"] = fixture_files[FIXTURE_AUDIO.as_posix()]
+
     if inventory_sha256 is not None:
         receipt["projected_inventory_sha256"] = inventory_sha256
     if desktop_receipt is not None:
