@@ -253,8 +253,8 @@ def aggregate(operation, results, require_comparison=False, require_production=F
               require_acquire=False):
     required = {"check": ("plan", "toolkit"),
                 "template": ("plan", "toolkit", "lint", "template_install", "template_comparison"),
-                "full": ("plan", "toolkit", "install"),
-                "install": ("plan", "toolkit", "install")}
+                "full": ("plan", "install"),
+                "install": ("plan", "install")}
     if operation not in required or not isinstance(results, dict):
         raise ValueError("unknown requested coverage")
     if require_lint and "lint" not in required[operation]:

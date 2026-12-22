@@ -9,6 +9,12 @@ on:
         description: Game template to install and compare
         options: [both, k1, k2]
         default: both
+  workflow_call:
+    inputs:
+      game:
+        type: string
+        description: Game template to install and compare
+        default: both
 env:
   FULLRUN_DEFAULTS: >-
     {"push":"quick","pull_request":"full","workflow_dispatch":"full",
@@ -31,7 +37,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: 46018b2a28939e70eaa23a53035911f6660a5684
+      KQ_REV: b646b70456bebf6aaaceb4f5b9043c41c5915581
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -43,7 +49,8 @@ jobs:
           key: fullrun-template
       - name: Install the pinned Odyssey template generator
         run: |
-          cargo install --git https://github.com/kolto-labs/kotor-mcp \
+          CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV" \
+            cargo install --git https://github.com/kolto-labs/kotor-mcp \
             --rev "$KQ_REV" --locked --root "$RUNNER_TEMP/kq" kq-cli
           "$RUNNER_TEMP/kq/bin/kq" init-game --help
       - name: Prepare the native desktop environment
@@ -68,6 +75,8 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          layout_flags=(--structured-fixture)
+          if [[ "$GAME" == k1 ]]; then layout_flags+=(--exact-layout-case); fi
           for mode in cli gui; do
             features=()
             if [[ "$mode" == cli ]]; then features+=(--no-default-features); fi
@@ -83,6 +92,7 @@ jobs:
               fi
               if ! python3 tools/modsync-ci/template_install.py \
                 --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
+                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" "${layout_flags[@]}" \
                 --game "$GAME" --mode "$mode" --patcher-engine "$patcher" \
                 --work-dir "$RUNNER_TEMP/template-install/$mode-$patcher" "${backend[@]}"; then
                 echo "::error::$GAME / $mode / $patcher failed"
@@ -144,15 +154,24 @@ jobs:
           for path in sorted(root.glob("*/*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 3
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 7
+                      or not receipt.get("layout_sha256") or not receipt.get("compiled_script_sha256")
+                      or not receipt.get("spell_table_sha256") or not receipt.get("spell_source")
+                      or not receipt.get("spell_row_label")
+                      or not receipt.get("audio_before_sha256") or not receipt.get("audio_after_sha256")
+                      or receipt["audio_before_sha256"] == receipt["audio_after_sha256"]
+                      or not receipt.get("projected_inventory_sha256") or not receipt.get("kq_sha256")
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
           if receipts.keys() != expected:
               raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
           for game in games:
-              for field in ("guide_sha256", "archive_sha256", "baseline_manifest_sha256",
-                            "installed_comparison_sha256"):
+              for field in ("guide_sha256", "archive_sha256", "layout_sha256", "kq_sha256",
+                            "projected_inventory_sha256", "baseline_manifest_sha256",
+                            "installed_comparison_sha256", "compiled_script_sha256", "spell_source",
+                            "spell_row_label", "spell_table_sha256", "audio_before_sha256",
+                            "audio_after_sha256"):
                   values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
                   if len(values) != 1:
                       raise SystemExit(f"{game}: {field} differs between template lanes")

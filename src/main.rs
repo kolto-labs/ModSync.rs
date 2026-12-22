@@ -1153,12 +1153,15 @@ fn ordered_selection_steps(
     let matches = command_definition()
         .try_get_matches_from(std::env::args_os())
         .ok();
-    let sub = matches
-        .as_ref()
-        .and_then(|m| m.subcommand())
-        .map(|(_, s)| s);
+    let mut sub = matches.as_ref();
+    while let Some((_, child)) = sub.and_then(clap::ArgMatches::subcommand) {
+        sub = Some(child);
+    }
     let mut steps = Vec::new();
     let mut push = |id: &str, values: &[String], make: &dyn Fn(&str) -> Step| {
+        if values.is_empty() {
+            return;
+        }
         let indices: Vec<usize> = sub
             .and_then(|s| s.indices_of(id))
             .map(Iterator::collect)

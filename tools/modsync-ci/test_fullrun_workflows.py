@@ -11,10 +11,53 @@ from unittest import mock
 import yaml
 import fullrun_contract
 import repo_identity
+import template_install
 
 ROOT = Path(__file__).resolve().parents[2]
 
 class WorkflowGraph(unittest.TestCase):
+    def test_structured_fixture_preserves_stock_directory_spelling(self):
+        layout = {"files": ["Modules/001EBO.rim", "StreamMusic/example.mp3"]}
+        template_install.overlay_fixture(layout, "k2")
+        self.assertIn("StreamMusic/study_fixture_tone.mp3", layout["files"])
+        self.assertIn("Modules/fixture_scope.mod", layout["files"])
+        for key in ("capsule_members", "capsule_area_rooms", "capsule_git_instances", "capsule_dialogues"):
+            self.assertIn("Modules/fixture_scope.mod", layout[key])
+
+    def test_runtime_fixture_path_rejects_case_aliases(self):
+        manifest = {"Modules/study.mod": "0" * 64}
+        self.assertEqual(
+            template_install.generated_fixture_path("modules/study.mod", manifest), "Modules/study.mod",
+        )
+        manifest["modules/study.mod"] = "1" * 64
+        with self.assertRaisesRegex(ValueError, "expected exactly one generated fixture path"):
+            template_install.generated_fixture_path("modules/study.mod", manifest)
+
+    def test_template_exact_path_case_rejects_recased_data_and_allows_absent_native_binaries(self):
+        layout = {"files": ["TexturePacks/example.erf", "swkotor.exe"]}
+        kq, game = Path("kq"), Path("game")
+        with self.assertRaisesRegex(ValueError, "incorrect case.*TexturePacks/example.erf"):
+            template_install.verify_projected_inventory(
+                kq, game, layout, {"texturepacks/example.erf": "0" * 64}, exact_path_case=True,
+            )
+        exported = mock.Mock(returncode=0, stdout=b"{}")
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            digest = template_install.verify_projected_inventory(
+                kq, game, layout, {"TexturePacks/example.erf": "0" * 64}, exact_path_case=True,
+            )
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+    def test_template_inventory_requires_an_empty_capsule_directory(self):
+        layout = {"files": ["lips/empty.mod"], "capsule_members": {"lips/empty.mod": []}}
+        manifest = {"lips/empty.mod": "0" * 64}
+        exported = mock.Mock(returncode=0, stdout=json.dumps(layout).encode())
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            digest = template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            exported.stdout = b'{"capsule_members": {}}'
+            with self.assertRaisesRegex(ValueError, "Projected archive directories are missing.*lips/empty.mod"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
         self.assertEqual(files, {"template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
@@ -54,15 +97,14 @@ class WorkflowGraph(unittest.TestCase):
         gate = main["jobs"]["result"]
         self.assertIn("always()", gate["if"])
         self.assertEqual(set(gate["needs"]), {
-            "plan", "toolkit", "lint", "production", "acquire", "install", "comparison",
+            "plan", "production", "acquire", "install", "comparison",
         })
         collector = next(step for step in gate["steps"] if "NEEDS_JSON" in step.get("env", {}))
         self.assertIn("REQUIRE_COMPARISON", collector["env"])
         self.assertIn("REQUIRE_PRODUCTION", collector["env"])
         self.assertIn("REQUIRE_ACQUIRE", collector["env"])
-        self.assertIn("REQUIRE_LINT", collector["env"])
-        self.assertIn("!= 'quick'", main["jobs"]["lint"]["if"])
-        self.assertIn("!= 'quick'", collector["env"]["REQUIRE_LINT"])
+        self.assertEqual(set(main["jobs"]), {*gate["needs"], "result", "template"})
+        self.assertNotIn("REQUIRE_LINT", collector["env"])
         producer = main["jobs"]["production"]
         self.assertEqual(producer["uses"], "./.github/workflows/production-build.yml")
         self.assertEqual(producer["with"]["modes"], "${{ needs.plan.outputs.modes }}")
@@ -128,7 +170,14 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(config["guide_repo_name"], "mod-builds")
         planned = fullrun_contract.plan(config, "example-org/ModSync.rs", "a" * 40)
         self.assertEqual(planned["engine_repository"], "example-org/ModSync.rs")
-        self.assertEqual(planned["guide_repository"], "example-org/mod-builds")
+        self.assertEqual(planned["guide_repository"], "bodencrouch/mod-builds")
+        self.assertEqual(planned["guide_sha"], config["counterpart_sha"])
+        workflow = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
+        for job in ("acquire", "install"):
+            checkout = next(step for step in workflow["jobs"][job]["steps"]
+                            if step.get("name") == "Checkout admitted guides")
+            self.assertEqual(checkout["with"]["repository"], "${{ needs.plan.outputs.guide_repository }}")
+            self.assertEqual(checkout["with"]["ref"], "${{ needs.plan.outputs.guide_sha }}")
     def test_template_plan_binds_pr_and_manual_heads(self):
         main = yaml.load((ROOT / ".github/workflows/template-install.yml").read_text(), Loader=yaml.BaseLoader)
         step = next(s for s in main["jobs"]["plan"]["steps"] if s.get("id") == "request")
@@ -199,20 +248,44 @@ class WorkflowGraph(unittest.TestCase):
 
     def test_pr_ci_excludes_retail_jobs_and_duplicate_pushes(self):
         expected_jobs = {
-            "rust-build.yml": {"lint"},
+            "rust-build.yml": {"lint", "tauri"},
             "ci-tooling.yml": {"toolkit"},
             "template-install.yml": {"plan", "template_install", "template_comparison"},
         }
         for file, jobs in expected_jobs.items():
             with self.subTest(workflow=file):
                 ci = yaml.load((ROOT / ".github/workflows" / file).read_text(), Loader=yaml.BaseLoader)
-                self.assertEqual(set(ci["on"]), {"pull_request", "workflow_dispatch"})
+                events = {"pull_request", "workflow_dispatch"}
+                if file == "template-install.yml":
+                    events.add("workflow_call")
+                self.assertEqual(set(ci["on"]), events)
                 self.assertEqual(set(ci["jobs"]), jobs)
                 self.assertEqual(ci["concurrency"]["cancel-in-progress"], "true")
         retail = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(set(retail["on"]), {"workflow_dispatch"})
         self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["mode"]["default"], "both")
-        self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["operation"]["options"], ["full", "install"])
+        self.assertEqual(retail["on"]["workflow_dispatch"]["inputs"]["operation"]["options"], ["full", "install", "template"])
+
+    def test_fullrun_template_dispatch_reuses_the_asset_free_matrix(self):
+        workflow = ROOT / ".github/workflows"
+        fullrun = yaml.load((workflow / "fullrun.yml").read_text(), Loader=yaml.BaseLoader)
+        template = yaml.load((workflow / "template-install.yml").read_text(), Loader=yaml.BaseLoader)
+        jobs = fullrun["jobs"]
+        self.assertEqual(set(jobs), {"template", "plan", "production", "acquire", "install", "comparison", "result"})
+        self.assertEqual(jobs["template"]["if"], "inputs.operation == 'template'")
+        self.assertEqual(jobs["template"]["uses"], "./.github/workflows/template-install.yml")
+        self.assertEqual(jobs["template"]["with"], {"game": "${{ inputs.game }}"})
+        self.assertNotIn("secrets", jobs["template"])
+        self.assertEqual(template["on"]["workflow_call"]["inputs"]["game"]["default"], "both")
+        self.assertEqual(jobs["plan"]["if"], "inputs.operation != 'template'")
+        self.assertEqual(jobs["result"]["if"], "${{ always() && inputs.operation != 'template' }}")
+        install = template["jobs"]["template_install"]
+        command = next(step["run"] for step in install["steps"]
+                       if step.get("name") == "Install the pinned Odyssey template generator")
+        self.assertIn('CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV"', command)
+        self.assertIn('cargo install --git https://github.com/kolto-labs/kotor-mcp', command)
+        self.assertIn('--rev "$KQ_REV" --locked', command)
+        self.assertNotRegex(yaml.dump(template), r"(?i)steamcmd|steam_game\.py|FULLRUN_SELF_HOSTED_LABELS")
 
     def test_workflows_have_no_caching_or_p2p_references(self):
         banned = re.compile(

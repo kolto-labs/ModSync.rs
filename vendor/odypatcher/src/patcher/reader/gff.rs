@@ -734,3 +734,36 @@ fn cut_key(key: &str, lower_key: &str, selector: usize) -> String {
     let count = lower_key[..selector].chars().count();
     key.chars().take(count).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ConfigReader;
+    use crate::patcher::mods::gff::{FieldValueKind, GffPath};
+
+    #[test]
+    fn negative_language_selector_is_normalized_to_the_base_field() {
+        let field = ConfigReader::modify_field_gff(
+            "a_light_x02.uti",
+            "DescIdentified(lang-1)",
+            "legacy selector value",
+        );
+
+        assert_eq!(field.path, GffPath::new("DescIdentified"));
+        assert_eq!(field.identifier, "a_light_x02.uti");
+        assert!(field.path_token_id.is_none());
+        assert!(!field.relative_path);
+        assert!(matches!(field.value, FieldValueKind::Raw { .. }));
+    }
+
+    #[test]
+    fn positive_language_selector_remains_a_localized_delta() {
+        let field = ConfigReader::modify_field_gff(
+            "a_light_x02.uti",
+            "DescIdentified(lang1)",
+            "localized value",
+        );
+
+        assert_eq!(field.path, GffPath::new("DescIdentified"));
+        assert!(matches!(field.value, FieldValueKind::Constant(_)));
+    }
+}

@@ -14,28 +14,68 @@ receipt. The comparison checks the guide, archive, baseline, and installed
 tree hashes for all four lanes per game. Manual runs can select one game.
 Fork PRs run the build and tooling workflows.
 
+The template workflow installs kq at a pinned commit and feeds it a
+[game inventory](../tools/modsync-ci/fixture-layouts) for each edition.
+It includes loose paths, archive member names, and structural information
+such as table columns, layout room order, and dialogue link indices.
+kq writes original payloads at those paths. The capsule inventory includes
+lips, texture packs, module archives, the RIM directories, and the K1 root
+patch archive. The workflow checks each projected data file, then runs
+`kq install-layout` and compares the physical archive directories, including
+empty capsules and the original casing of member names. Retail executables
+and native libraries may be absent.
+Each receipt binds the input inventory, observed archive inventory,
+kq binary, and baseline tree by SHA-256.
+
 The template guide exercises archive extraction, copy and move instructions,
-a 2DA cell edit, and an area GFF edit inside a module archive. Exact file
-manifests bound the allowed changes. The roots supply the original
-`study` module and its own tables, scripts, and assets. Retail guides can
-also require stock modules, stock table rows and talk-table entries, or a
-specific retail executable. Those inputs belong to the retail qualification
-workflow.
+an area edit inside the original `study` module, and a camera 2DA edit.
+A generated module supplies room, instance, and dialogue lists with
+original data so the same guide can edit specific indices and replace
+an NCS member. It also compiles an original NSS source using the script
+interface from a generated BIF and verifies its NCS action and argument.
+The guide appends text to the talk table and uses that
+string reference in a 2DA read from a generated BIF. It also supplies
+the indexed global catalog to each patcher and checks that the new
+variable lands after every projected row. A separate edit uses the last
+projected `spells.2da` row from K1's global RIM or K2's KEY/BIF index.
+The guide also replaces a kq-generated MP3 with a different original tone
+in `streammusic` and compares the installed bytes with the archive's input.
+The comparison requires every other file and module member to stay unchanged.
+
+The fixture uses authored names and values for these patch targets.
+Retail guides can depend on specific stock behavior or executable bytes.
+The retail qualification workflow verifies those inputs separately.
+
+## Run original templates from fullrun
+
+Open **Run guide installation qualification** (`fullrun.yml`) and choose
+`operation=template` with `game=both`, `k1`, or `k2`. This runs the same
+template comparison as the PR check. It installs the pinned `kq-cli` through
+Cargo with `--locked`, generates each selected game root on a GitHub-hosted
+runner, and compares all four app and patcher combinations per game. It needs
+no SteamCMD, retail game files, or dedicated retail runner. The retail profile,
+guide revision, and application mode inputs apply to `full` and `install`.
 
 ## Retail guides
 
-Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
+Dispatch **Run guide installation qualification** (`fullrun.yml`) on a reviewed engine
 revision. Both dispatch operations, `full` and `install`, acquire inputs,
 build the chosen applications, install, and compare. The default covers both
 games and both application routes. Choose `install_profile=exhaustive`
 for release qualification including the selected movie variants.
 
-The planner records exact engine and guide commits. The guide pin comes from
+Run **Build and lint ModSync** for Rust build checks and **Test CI tooling**
+for the Python workflow tooling. The retail installation gate reports on
+planning, binary production, archive acquisition, installation, and comparison.
+
+The planner records exact engine and guide commits. The engine reads the
+reviewed guide snapshot from `bodencrouch/mod-builds`. The SHA comes from
 `.github/fullrun.json` unless `counterpart_sha` supplies another reviewed
-40-character commit. Acquisition verifies archives once per game. The
-production builder supplies the exact-head binaries. Each selected game and
-application route runs OdyPatcher, HoloPatcher, and the mod-packaged installer
-path, then the comparison and final gate require all requested results.
+40-character commit in that repository. Acquisition verifies archives once
+per game. The production builder supplies the exact-head binaries. Each
+selected game and application route runs OdyPatcher, HoloPatcher, and the
+mod-packaged installer path. The comparison and final gate require all
+requested results.
 A template pass covers the original template guide. Retail coverage requires
 the retail matrix, and parity against a manual control requires its baseline,
 guide, selection, and output evidence.

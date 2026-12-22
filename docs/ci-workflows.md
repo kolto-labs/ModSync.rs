@@ -9,10 +9,44 @@ Use this table to choose a workflow or interpret a check in a PR. For install in
 | Build and lint ModSync | `rust-build.yml` | PR, manual run | Compile the locked CLI and check Rust on Linux and Windows. Also exercises preinstall validation and shared-source resolution. |
 | Test CI tooling | `ci-tooling.yml` | PR, manual run | Test the Python helpers that drive CI and validate GitHub Actions syntax. |
 | Install and compare template guides | `template-install.yml` | same-repository PR, manual run | Install original K1/K2 template guides through CLI and desktop and compare output across both patchers. |
-| Qualify retail guide installs | `fullrun.yml` | manual run | Install pinned retail guides on a dedicated runner and compare each selected application route and patcher. |
+| Run guide installation qualification | `fullrun.yml` | manual run | Choose a pinned retail guide run on the dedicated runner or call the same original-template checks used on PRs. |
 | Build binaries for retail qualification | `production-build.yml` | called from retail qualification, manual run | Produce the exact-commit CLI and desktop binaries consumed by the retail jobs. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |
-| Pages and project roadmap | `pages.yml` | site changes on `main`, project events, schedule, manual run | Deploy the site or refresh the public roadmap. |
+| Pages and project roadmap | `pages.yml` | site changes on `main`, issue and PR metadata events, schedule, manual run | Deploy the site or refresh the public roadmap from project metadata. |
+
+## Checks on older pull requests
+
+The old engine workflow triggered on both branch pushes and PRs. Each event
+listed its own jobs, including branches of the workflow that were skipped.
+The production parity workflow added a second set of build checks.
+
+| Old check | What it did | Where to look now |
+| --- | --- | --- |
+| Engine quick branch checks, plan requested coverage | Chose which jobs to run for the event and pinned revisions. | Retail dispatch plans its requested scope. The PR workflows have fixed responsibilities. |
+| Engine games, archives | Prepared retail game files and fetched guide archives for the installation jobs. | Retail qualification uses a disposable copy of a local clean game and acquires verified archives once per game. |
+| Engine production CLI and GUI, install, comparison | Built install binaries, ran the guide for each lane, and compared installed trees. | Template installs and retail qualification each own their builds, runs, and comparisons. |
+| Engine PR installation gate, branch installation result | Collapsed the previous jobs into a result for each event. | Read the original-guide comparison on PRs and the retail result on a retail dispatch. |
+| Engine toolkit, credential-free tooling contracts, validate workflows | Tested CI helpers and linted Actions YAML. The additional credential-free workflow routed fork PRs. | Test CI tooling runs the same credential-free checks for all PRs. |
+| Production parity production, native, required CI result | Compiled and linted the product, optionally checked native runners, and rolled up results. | Build and lint ModSync covers PRs. Release packaging checks the supported native targets. |
+| Production parity tests | Optionally ran the Rust suite with and without desktop features. | The Rust suite stays frozen while full parity work is in flight. |
+| Optional archive-store import, retain inputs | Seeded the archive store and saved input artifacts for later runs. | Removed from PR checks. Retail qualification can recover retained inputs during archive acquisition. |
+| Engine P2P isolated devices | Exercised peer seeding between two isolated emulated devices. | The dedicated install workflows no longer include this network check. |
+
+## Rust checks
+
+The usual Cargo checks are `cargo fmt --all -- --check` for formatting,
+`cargo clippy --locked` for lints, and `cargo test --locked` for unit,
+integration, and documentation tests. Check the feature combinations that
+ship. ModSync builds a default desktop-enabled binary and a CLI-only binary
+with `--no-default-features`. See the [Cargo test reference](https://doc.rust-lang.org/cargo/commands/cargo-test.html)
+and the [Clippy usage guide](https://doc.rust-lang.org/clippy/usage.html).
+
+When the Rust test freeze ends, one **Test ModSync Rust code** workflow
+should own both `cargo test --locked` and
+`cargo test --locked --no-default-features`. Build and lint ModSync checks
+production library and binary targets today. Test CI tooling owns the Python
+helper tests. The two install workflows exercise the application on their
+respective game inputs.
 
 ## Install and compare template guides
 
@@ -22,11 +56,13 @@ fresh game root. The comparison check requires all expected receipts and
 compares the baseline and installed tree hashes. Fork PRs run the separate
 build and tooling workflows.
 
-## Qualify retail guide installs
+## Run guide installation qualification
+
+Choose `template` to run the original K1/K2 fixture comparison with no Steam inputs. Choose `full` or `install` to qualify the retail guide. The retail path works as follows.
 
 1. Record exact engine and guide revisions and require a dedicated retail runner.
-2. Run tooling and Rust checks, build the selected applications, and acquire the
-   verified archive bundle for each game.
+2. Build the selected applications and acquire the verified archive bundle
+   for each game.
 3. Run each selected game and application route through OdyPatcher, HoloPatcher,
    and the mod-packaged path. Each worker uses a disposable copy of its local
    retail game root.
@@ -91,7 +127,10 @@ Waits for: `prepare`, `github-release`. Runs when `publish == 'true'` and `nexus
 
 ## Pages
 
-File: `.github/workflows/pages.yml`. Started by: push, manual run.
+Pushes that change the site and manual deployment runs validate and publish
+the static site. The separate roadmap job handles issue and PR metadata
+events, the six-hour refresh, and manual runs with `roadmap_only`. It reads
+the default branch and updates the roadmap issue.
 
 ### Job `build`
 
