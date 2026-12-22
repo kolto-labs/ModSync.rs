@@ -1,7 +1,7 @@
 name: Native macOS packaged tray proof
 on:
   push:
-    branches: [codex/modsync-packaged-tray-proof]
+    branches: [codex/modsync-packaged-tray-intel-bounded]
     paths:
       - .github/workflows/macos-packaged-tray-proof.yml
       - tools/modsync-ci/macos_sharing_menu_proof.swift
@@ -15,11 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
           - runner: macos-15-intel
             target: x86_64-apple-darwin
-    timeout-minutes: 60
+    timeout-minutes: 35
     env:
       APP_HEAD: c6f1e1268c0d7fc3e2cccb3c8f16b10eff8b3d6a
       PACKAGE_RUN: '50946785924'
@@ -41,7 +39,19 @@ jobs:
           run-id: ${{ env.PACKAGE_RUN }}
           name: modsync-${{ env.APP_HEAD }}-${{ env.PACKAGE_TARGET }}-${{ env.PACKAGE_ATTEMPT }}
           path: _release_lane
+      - name: Prepare the Intel screen recorder
+        timeout-minutes: 9
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          if ! command -v ffmpeg; then
+            brew install --force-bottle ffmpeg
+          fi
+          ffmpeg -version
       - name: Replay the shipped ModSync.app with native input
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           umask 077
@@ -49,6 +59,7 @@ jobs:
           test "$(git -C app rev-parse HEAD)" = "$APP_HEAD"
           proof="$RUNNER_TEMP/mac-menu-proof"
           mkdir -p "$proof/settings"
+          echo "Verifying package archive and shipped binary"
           python3 tools/modsync-ci/verify_native_package.py --artifact _release_lane --source app --output "$RUNNER_TEMP/extracted" --receipt "$proof/package.json" --commit "$APP_HEAD" --target "$PACKAGE_TARGET" --run "$PACKAGE_RUN" --attempt "$PACKAGE_ATTEMPT"
           binary="$RUNNER_TEMP/extracted/ModSync.app/Contents/MacOS/modsync"
           test -x "$binary"
@@ -97,15 +108,29 @@ jobs:
           (proof / 'fixture.json').write_text(json.dumps({'sha256': expected,
                                                           'info_hash': result['info_hash']}) + '\n')
           PY
+          echo "Compiling native input helper"
           swiftc tools/modsync-ci/macos_sharing_menu_proof.swift -o "$RUNNER_TEMP/modsync-input"
-          command -v ffmpeg || brew install ffmpeg
-          ffmpeg -f avfoundation -list_devices true -i '' >"$proof/capture-devices.txt" 2>&1 || true
+          echo "Locating the screen capture device"
+          python3 - "$proof/capture-devices.txt" <<'PYTHON'
+          import subprocess
+          import sys
+
+          with open(sys.argv[1], "w") as log:
+              try:
+                  subprocess.run(
+                      ["ffmpeg", "-nostdin", "-f", "avfoundation", "-list_devices", "true", "-i", ""],
+                      stdout=log, stderr=subprocess.STDOUT, timeout=30, check=False,
+                  )
+              except subprocess.TimeoutExpired:
+                  print("Screen enumeration exceeded 30 seconds", file=log)
+          PYTHON
           screen=$(sed -nE 's/.*\[([0-9]+)\] Capture screen 0$/\1/p' "$proof/capture-devices.txt" | head -1)
           test -n "$screen"
           ffmpeg -nostdin -loglevel error -y -progress "$proof/capture-progress.txt" \
             -f avfoundation -capture_cursor 1 -framerate 12 -i "$screen:none" \
             -c:v libx264 -pix_fmt yuv420p -preset ultrafast "$proof/desktop.mkv" >"$proof/recorder.log" 2>&1 &
           capture=$!
+          echo "Waiting for screen capture to start"
           finish_capture() {
             kill -INT "$capture" 2>/dev/null || true
             for _ in {1..50}; do
@@ -133,6 +158,7 @@ jobs:
           app_pid=$!
           printf '%s\n' "$app_pid" > "$proof/app-pid.txt"
           result=0
+          echo "Replaying native tray actions"
           python3 - "$RUNNER_TEMP/modsync-input" "$app_pid" 2>&1 <<'PY' | tee "$proof/actions.log" || result=$?
           import subprocess
           import sys
@@ -161,8 +187,20 @@ jobs:
           finish_capture
           trap - EXIT
           if [ "$result" -ne 0 ]; then kill -TERM "$app_pid" 2>/dev/null || true; fi
-          ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -f null -
-          ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -c copy -movflags +faststart "$proof/desktop.mp4"
+          echo "Decoding and remuxing the complete screen recording"
+          python3 - "$proof" <<'PYTHON'
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          proof = Path(sys.argv[1])
+          base = ["ffmpeg", "-nostdin", "-v", "error", "-i", str(proof / "desktop.mkv")]
+          subprocess.run(base + ["-f", "null", "-"], check=True, timeout=120)
+          subprocess.run(
+              base + ["-c", "copy", "-movflags", "+faststart", str(proof / "desktop.mp4")],
+              check=True, timeout=60,
+          )
+          PYTHON
           shasum -a 256 "$proof/desktop.mp4" > "$proof/desktop.sha256"
           exit "$result"
       - name: Retain diagnostics and complete recordings
