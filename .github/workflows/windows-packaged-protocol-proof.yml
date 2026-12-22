@@ -15,6 +15,7 @@ env:
   APP_SHA: cb71e4b609dd6949054e0bce7f0b9d93ede60731
   PACKAGE_RUN: '51007429234'
   PACKAGE_ATTEMPT: '1'
+  LEGACY_PACKAGE_VERSION: '0.1.0'
   PACKAGE_TARGET: x86_64-pc-windows-msvc
 jobs:
   desktop:
@@ -68,7 +69,7 @@ jobs:
         run: |
           if ((git -C _tray_app rev-parse HEAD) -cne $env:APP_SHA) { throw 'Application checkout mismatch' }
           $receipt = "$env:RUNNER_TEMP/native-desktop/package.json"
-          python tools/modsync-ci/verify_native_package.py --artifact _release_lane --source _tray_app --output _packaged --receipt $receipt --commit $env:APP_SHA --target $env:PACKAGE_TARGET --run $env:PACKAGE_RUN --attempt $env:PACKAGE_ATTEMPT
+          python tools/modsync-ci/verify_native_package.py --artifact _release_lane --source _tray_app --output _packaged --receipt $receipt --commit $env:APP_SHA --target $env:PACKAGE_TARGET --run $env:PACKAGE_RUN --attempt $env:PACKAGE_ATTEMPT --legacy-package-version $env:LEGACY_PACKAGE_VERSION
           if ($LASTEXITCODE) { throw 'Package verification failed' }
           $binary = (Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).binaryPath
           "PACKAGED_BINARY=$binary" | Out-File -FilePath $env:GITHUB_ENV -Append

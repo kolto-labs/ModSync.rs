@@ -42,6 +42,33 @@ def extract_zip(archive, output):
         source.extractall(output)
 
 
+def verify_version(args, lane, package, build):
+    if args.legacy_package_version is None:
+        version = lane.get("version")
+        require(isinstance(version, str) and version
+                and package.get("version") == version and build.get("version") == version,
+                "Lane, package and build must record the same version")
+        return version
+
+    # The older Windows release job recorded the requested version in its
+    # command, native smoke test, and build-bound Windows resource receipt.
+    version = args.legacy_package_version
+    require("windows" in args.target and all("version" not in r for r in (lane, package, build)),
+            "The alternate version check only admits the older Windows receipt shape")
+    command = lane.get("packageCommand", [])
+    versions = [value for flag, value in zip(command, command[1:]) if flag == "--version"]
+    require(versions == [version]
+            and lane.get("smokeTest", {}).get("output") == f"modsync {version}",
+            "Older package command or native smoke version does not match")
+    resource_path = args.artifact / "produced/resources.obj.json"
+    resource = read(resource_path)
+    require(resource.get("schemaVersion") == 1 and resource.get("target") == args.target
+            and resource.get("version") == f"{version}.0"
+            and digest(resource_path) == build["windowsResources"]["receiptSha256"],
+            "Build-bound Windows resource version does not match")
+    return version
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifact", type=Path, required=True)
@@ -52,16 +79,17 @@ def main():
     parser.add_argument("--target", required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--attempt", required=True)
+    parser.add_argument("--legacy-package-version")
     args = parser.parse_args()
 
     lane_path = args.artifact / "lane.json"
     package_path = only((args.artifact / "packages").glob("*.receipt.json"), "package receipt")
     build_path = args.artifact / "produced/build-receipt.json"
     lane, package, build = (read(path) for path in (lane_path, package_path, build_path))
+    version = verify_version(args, lane, package, build)
     for name, record in (("lane", lane), ("package", package), ("build", build)):
         require(record["schemaVersion"] == 1 and record["sourceCommit"] == args.commit
-                and record["target"] == args.target and record["publication"] is False
-                and record["version"] == lane["version"], f"Wrong {name} identity")
+                and record["target"] == args.target and record["publication"] is False, f"Wrong {name} identity")
     require(str(lane["runId"]) == args.run and str(lane["runAttempt"]) == args.attempt
             and lane["status"] == "packaged-smoke-tested", "Wrong or incomplete package run")
     lock_file = subprocess.check_output(
@@ -94,7 +122,7 @@ def main():
         manifest = read(manifest_path)
         require(digest(manifest_path) == package["manifestSha256"]
                 and manifest["sourceCommit"] == args.commit and manifest["target"] == args.target
-                and manifest["version"] == lane["version"] and manifest["publication"] is False
+                and manifest["version"] == version and manifest["publication"] is False
                 and manifest["cargoLockSha256"] == lock, "Package manifest mismatch")
         mac = args.target.endswith("apple-darwin")
         windows = "windows" in args.target
@@ -118,7 +146,7 @@ def main():
                     "Shipped GUI launcher differs from build receipt")
         args.receipt.write_text(json.dumps({
             "sourceCommit": args.commit, "target": args.target, "runId": args.run,
-            "runAttempt": args.attempt, "version": lane["version"], "publication": False,
+            "runAttempt": args.attempt, "version": version, "publication": False,
             "archiveSha256": package["sha256"], "buildReceiptSha256": digest(build_path),
             "manifestSha256": digest(manifest_path), "binarySha256": binary_sha,
             "binaryPath": str(binary.resolve()),
