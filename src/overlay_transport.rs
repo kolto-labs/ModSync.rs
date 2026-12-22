@@ -531,7 +531,7 @@ fn fetch_or_load_netdb(dir: &Path) -> Result<Vec<Vec<u8>>> {
     let client = reqwest::blocking::Client::builder()
         .use_rustls_tls()
         .no_proxy()
-        .user_agent(concat!("ModSync/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("ModSync/", env!("MODSYNC_VERSION")))
         .timeout(Duration::from_secs(15))
         .build()?;
     let mut order: Vec<usize> = (0..RESEED_URLS.len()).collect();
@@ -1425,7 +1425,7 @@ async fn query_i2p_tracker(
 
     let req = format!(
         "GET {path_and_query} HTTP/1.0\r\nHost: {tracker_host}\r\nUser-Agent: ModSync/{}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-        env!("CARGO_PKG_VERSION")
+        env!("MODSYNC_VERSION")
     );
     remote.write_all(req.as_bytes()).await?;
 
