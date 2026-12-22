@@ -52,7 +52,7 @@ jobs:
           printf '%s  %s\n' '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a' "$recorder/ffmpeg.zip" | shasum -a 256 -c -
           unzip -p "$recorder/ffmpeg.zip" ffmpeg > "$recorder/ffmpeg"
           chmod 0755 "$recorder/ffmpeg"
-          lipo -verify_arch x86_64 "$recorder/ffmpeg"
+          lipo "$recorder/ffmpeg" -verify_arch x86_64
           "$recorder/ffmpeg" -version
           "$recorder/ffmpeg" -hide_banner -devices | grep avfoundation
           echo "$recorder" >> "$GITHUB_PATH"
