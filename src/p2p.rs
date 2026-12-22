@@ -845,6 +845,8 @@ pub struct PeerSettings {
     /// `peerCloseToTaskbar`: minimize to taskbar on window close while background
     /// transfers are active. Default on.
     pub close_to_taskbar: bool,
+    /// Explicit opt-in to the native desktop sharing menu.
+    pub close_to_tray: bool,
     /// `peerUploadWhileDownloading`: upload pieces during a peer download.
     /// Default on.
     pub upload_while_downloading: bool,
@@ -870,6 +872,7 @@ impl Default for PeerSettings {
             sharing: true,
             keep_sharing: true,
             close_to_taskbar: true,
+            close_to_tray: false,
             upload_while_downloading: true,
             upload_kibps: DEFAULT_UPLOAD_KIBPS,
             mode: PeerMode::Fallback,
@@ -967,6 +970,7 @@ impl PeerSettings {
         if let Some(v) = get("peerCloseToTaskbar").and_then(|v| v.as_bool()) {
             out.close_to_taskbar = v;
         }
+        out.close_to_tray = get("peerCloseToTray").and_then(|v| v.as_bool()) == Some(true);
         if let Some(v) = get("peerUploadWhileDownloading").and_then(|v| v.as_bool()) {
             out.upload_while_downloading = v;
         }
@@ -1285,18 +1289,13 @@ impl ProxyPool {
         if targets.is_empty() {
             return None;
         }
+        let listed = std::iter::once_with(|| self.listed().iter().copied()).flatten();
+        let mut candidates = self.explicit.iter().copied().chain(listed);
         let mut tried = 0;
-        if cancelled.load(Ordering::Relaxed) {
-            return None;
-        }
-        let explicit = self.explicit.clone();
-        for proxy in explicit.into_iter().chain(self.listed().iter().copied()) {
-            if cancelled.load(Ordering::Relaxed) {
-                return None;
-            }
-            if tried >= self.max_attempts {
+        while tried < self.max_attempts && !cancelled.load(Ordering::Relaxed) {
+            let Some(proxy) = candidates.next() else {
                 break;
-            }
+            };
             if self.is_bad(proxy) {
                 continue;
             }
@@ -1481,7 +1480,7 @@ fn fetch_list(url: &str, cache_name: &str, cache_dir: Option<&Path>) -> Result<S
                 let client = reqwest::blocking::Client::builder()
                     .use_rustls_tls()
                     .no_proxy()
-                    .user_agent(concat!("ModSync/", env!("CARGO_PKG_VERSION")))
+                    .user_agent(concat!("ModSync/", env!("MODSYNC_VERSION")))
                     .timeout(Duration::from_secs(8))
                     .build()?;
                 let response = client.get(parsed).send()?.error_for_status()?;
@@ -4713,9 +4712,16 @@ fn epoch_secs_now() -> u64 {
 const CLEARNET_ZERO_PEER_TIMEOUT_SECS: u64 = 90;
 const I2P_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
 const SOCKS5_ZERO_PEER_TIMEOUT_SECS: u64 = 120;
-// Stalls in a row, with no file ever delivered, before a tier is treated as blocked.
+// Consecutive stalls since the most recent success before a tier enters cooldown.
 // One per download worker: a cold start can stall that many slow swarms at once.
 const STALLS_BEFORE_COOLDOWN: u32 = 16;
+
+fn configured_socks5_list() -> Option<String> {
+    std::env::var("MODSYNC_SOCKS5_LIST_URL")
+        .ok()
+        .map(|url| url.trim().to_owned())
+        .filter(|url| !url.is_empty())
+}
 
 fn env_timeout_secs(name: &str, default_secs: u64) -> Duration {
     let secs = std::env::var(name)
@@ -4771,6 +4777,7 @@ impl TransportHealthStore {
     }
 
     pub fn plan_tiers(&self, is_encrypted: bool) -> Vec<TransportTier> {
+        let allow_socks5 = configured_socks5_list().is_some();
         let explicit_override = std::env::var("MODSYNC_P2P_TRANSPORT").ok().and_then(|raw| {
             let trimmed = raw.trim();
             if trimmed.is_empty()
@@ -4797,7 +4804,8 @@ impl TransportHealthStore {
             .into_iter()
             .filter(|tier| match tier {
                 TransportTier::I2p => true,
-                TransportTier::Socks5 | TransportTier::ClearnetOutbound => is_encrypted,
+                TransportTier::ClearnetOutbound => is_encrypted,
+                TransportTier::Socks5 => is_encrypted && allow_socks5,
             })
             .collect();
         if eligible.is_empty() {
@@ -4871,34 +4879,27 @@ impl TransportHealthStore {
         self.persist_locked(&guard);
     }
 
-    /// One torrent whose peers never answered says little about the transport: the
-    /// slowest swarms stall first, often before any download has finished. Cooling the
-    /// tier down would push every other download in the guide off it. A stall never
-    /// cools down a tier that has delivered a file, and only a long run of stalls with
-    /// no success ever (a transport that is likely blocked) cools down one that has not.
+    /// A slow swarm contributes to cooldown only after a run of consecutive stalls.
+    /// A successful transfer breaks that run.
     pub fn record_stall(&self, tier: TransportTier) {
-        let mut guard = self.data.lock().unwrap();
-        let entry = guard.tiers.entry(tier.as_str().to_owned()).or_default();
-        if entry.consecutive_failures.saturating_add(1) < STALLS_BEFORE_COOLDOWN {
-            entry.failures = entry.failures.saturating_add(1);
-            entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-            self.persist_locked(&guard);
-            return;
-        }
-        drop(guard);
-        self.record_failure(tier);
+        self.record_transport_error(tier, STALLS_BEFORE_COOLDOWN);
     }
 
     pub fn record_failure(&self, tier: TransportTier) {
-        let now = epoch_secs_now();
+        self.record_transport_error(tier, 1);
+    }
+
+    fn record_transport_error(&self, tier: TransportTier, cooldown_after: u32) {
         let mut guard = self.data.lock().unwrap();
         let entry = guard.tiers.entry(tier.as_str().to_owned()).or_default();
         entry.failures = entry.failures.saturating_add(1);
         entry.consecutive_failures = entry.consecutive_failures.saturating_add(1);
-        let shift = entry.consecutive_failures.saturating_sub(1).min(6);
-        let cooldown = (tier.base_cooldown_secs() << shift).min(3600);
-        entry.cooldown_until = now.saturating_add(cooldown);
-        entry.state = "cooldown".to_owned();
+        if entry.consecutive_failures >= cooldown_after {
+            let shift = entry.consecutive_failures.saturating_sub(1).min(6);
+            let cooldown = (tier.base_cooldown_secs() << shift).min(3600);
+            entry.cooldown_until = epoch_secs_now().saturating_add(cooldown);
+            entry.state = "cooldown".to_owned();
+        }
         self.persist_locked(&guard);
     }
 }
@@ -5299,14 +5300,8 @@ impl CascadePeerSession {
         if targets.is_empty() {
             return Err(PeerUnavailable::NoPeerSource.into());
         }
-        let list_url = std::env::var("MODSYNC_SOCKS5_LIST_URL")
-            .ok()
-            .filter(|s| !s.trim().is_empty());
-        let saved_proxies = self.health.last_good_proxies();
-        if list_url.is_none() && saved_proxies.is_empty() {
-            return Err(PeerUnavailable::NoWorkingProxy.into());
-        }
-        let mut pool = ProxyPool::new(saved_proxies, list_url, self.cache_dir.clone());
+        let list_url = configured_socks5_list().ok_or(PeerUnavailable::NoWorkingProxy)?;
+        let mut pool = ProxyPool::new(Vec::new(), Some(list_url), self.cache_dir.clone());
         pool.max_attempts = 4;
         pool.connect_timeout = Duration::from_secs(3);
 

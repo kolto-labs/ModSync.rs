@@ -152,9 +152,10 @@ jobs:
           for path in sorted(root.glob("*/*/receipt.json")):
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
-              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 6
+              if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 7
                       or not receipt.get("layout_sha256") or not receipt.get("compiled_script_sha256")
                       or not receipt.get("projected_inventory_sha256") or not receipt.get("kq_sha256")
+                      or not receipt.get("loose_source_sha256")
                       or (receipt["mode"] == "gui" and not receipt.get("desktop_completion_receipt_sha256"))):
                   raise SystemExit(f"Duplicate or unsuccessful receipt: {path}")
               receipts[key] = receipt
@@ -163,7 +164,7 @@ jobs:
           for game in games:
               for field in ("guide_sha256", "archive_sha256", "layout_sha256", "kq_sha256",
                             "projected_inventory_sha256", "baseline_manifest_sha256",
-                            "installed_comparison_sha256", "compiled_script_sha256"):
+                            "installed_comparison_sha256", "compiled_script_sha256", "loose_source_sha256"):
                   values = {receipts[(game, mode, backend)][field] for mode, backend in lanes}
                   if len(values) != 1:
                       raise SystemExit(f"{game}: {field} differs between template lanes")

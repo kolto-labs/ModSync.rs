@@ -585,7 +585,7 @@ pub(crate) fn replay_digest(component: &Component) -> Result<String> {
 pub(crate) fn verification(replayed: &Component) -> Result<Value> {
     Ok(
         json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,
-        "ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),
+        "ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),
         "ArchiveSha256":PLAN_SHA,"ArchiveFilename":"k1-manual-plan.json",
         "ReplayDigest":replay_digest(replayed)?,"IdentityVersion":2}),
     )

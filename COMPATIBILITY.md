@@ -10,7 +10,8 @@ RIM/ERF member names in each fresh root. Each edition runs the CLI and
 desktop wizard with OdyPatcher and native HoloPatcher. The desktop lane
 verifies validation, snapshot confirmation, and guide completion.
 
-The guide copies and moves two notices, changes a camera distance, and
+The guide copies and moves two archived notices, copies a hash-pinned
+top-level loose notice, changes a camera distance, and
 updates the Comments field in `study.mod`. It also appends original TLK
 text and puts its string reference into a 2DA from a generated BIF.
 Another generated module exercises indexed room, instance, and dialogue
@@ -27,6 +28,34 @@ original assets and requires no game-store account.
 The manually dispatched `full` and `install` operations in `fullrun.yml`
 qualify the pinned retail guides, including their exact-executable
 checks, desktop route, and mod-packaged installer route.
+
+## Copy and move loose resources
+
+A component that extracts an archive can also Copy or Move an exact top-level
+loose file. Give that file its own resource entry, enable its filename under
+`Files`, and set `ContentHashSHA256` to its digest. Installation checks the
+on-disk file against the digest during archive source validation. Archive names
+and executables retain their existing validation paths.
+
+## Desktop sharing controls
+
+On Linux X11 or XWayland, **Use the system tray while sharing** enables a
+StatusNotifier item on desktops with a registered host. Its menu shows current
+sharing status and provides Open, Pause, Resume and Quit. Closing during an
+eligible transfer hides the window. Losing the tray host restores it. Protected
+jobs and unsaved changes require confirmation before quitting.
+
+Existing profiles retain their taskbar preference. Tray mode requires an
+explicit opt-in. Native Wayland, Windows and macOS retain the taskbar or Dock
+behavior in this version.
+
+## Configured SOCKS5 fallback
+
+Automatic acquisition considers the SOCKS5 fallback only when an operator
+configures its list URL. Stored transport history cannot authorize contacting
+proxy endpoints. An explicitly configured proxy pool checks its named endpoints
+before loading its fallback list. An available endpoint or an exhausted attempt
+budget ends selection.
 
 ## Acquisition identity and sharing fixes — 2026-12-08
 
@@ -1587,8 +1616,8 @@ so an option that followed a skipped one gets a new GUID.
 
 ## Corrected drafting on request, 2026-11-23 UTC
 
-An explicit interactive request to draft from prose via the desktop "Draft instructions
-from prose" button uses a corrected reading (`draft::generate_corrected`).
+The desktop "Draft instructions from prose" button and
+`convert --draft-corrected` use corrected drafting (`draft::generate_corrected`).
 `convert --parse-directions`, load-time drafting (desktop file-open, CLI
 install/validate, `fetch-downloads`), and every reviewed-recipe binding keep
 `draft::generate`, which preserves the pinned C# output byte for byte. Reviewed recipes
@@ -5642,8 +5671,11 @@ Fresh settings use that linked library. Engine construction bypasses executable
 discovery for OdyPatcher with no configured path, including executables on PATH
 or in packaged resources. Saved preferences are retained. Empty or whitespace-only
 legacy executable settings now follow the same default as a cleared desktop
-field. An explicit `--patcher` still selects an external executable and requires
-process trust. An unavailable configured path now includes the requested path
+field. A binary supplied directly to `install --patcher` authorizes that
+binary for `Patcher` steps when it resolves outside the game, mods and recovery
+trees. Guide-authored programs, mod-packaged patchers and saved or discovered
+external patchers still require `--allow-processes`. An unavailable configured
+path includes the requested path
 and underlying filesystem cause in its diagnostic.
 
 The CLI help, README and published documentation describe the linked default,
@@ -5665,3 +5697,12 @@ OdyPatcher CLI. Commands, output excerpts and production-check results accompany
 the OdyPatcher integration review.
 
 Automation bridge shutdown interrupts idle reads and pending frame replies. TCP automation requires a session token from an exclusively created owner-only Windows descriptor; other non-Unix platforms fail closed. Protocol and activation admission wake the desktop immediately. The Python live Xvfb smoke checks Rust semantic snapshots and real egui scroll/click dispatch.
+
+### Operator-selected HoloPatcher CLI install logs
+
+The bounded stdout and stderr receipt is retained beside the game in the
+ModSync recovery directory, with the component, step and checkpoint operation
+ID when available. ModSync still validates a fresh file log when present. When
+neither file exists, the stdout log requires HoloPatcher's zero-error completion
+summary, a successful exit, and process settlement. Failed runs retain
+diagnostics and follow the same checkpoint recovery requirements.

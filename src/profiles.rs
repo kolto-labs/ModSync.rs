@@ -839,6 +839,7 @@ impl SettingsFile {
                         "peerSharing"
                             | "peerKeepSharing"
                             | "peerCloseToTaskbar"
+                            | "peerCloseToTray"
                             | "peerMode"
                             | "peerUploadKiBps"
                     ),
