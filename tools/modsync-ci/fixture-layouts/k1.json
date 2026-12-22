@@ -18278,7 +18278,7 @@
       ]
     },
     "modules/liv_m99aa.rim": {"m50aa.are": ["m50aa_01a", "m50aa_02a"]},
-    "modules/m12ab.rim": {"m12ab.are": ["m12ab_01a"]},
+    "modules/M12ab.rim": {"m12ab.are": ["m12ab_01a"]},
     "modules/manm26aa.rim": {
       "m26aa.are": [
         "m26aa_10e", "m26aa_set", "m26aa_10d", "m26aa_14a", "m26aa_10c", "m26aa_12a", "m26aa_11a",
@@ -18373,54 +18373,54 @@
         "m45ad_03t"
       ]
     },
-    "modules/stunt_00.rim": {"stunt_eboqrts.are": ["m12aa_01j", "stuntroom12aa4", "****"]},
-    "modules/stunt_03a.rim": {"stunt_levbridge.are": ["m40ad_25a", "m40ad_08d", "stuntroom40d", "****"]},
-    "modules/stunt_06.rim": {"stunt_levbridge.are": ["m40ad_25a", "m40ad_08d", "stuntroom40d", "****"]},
-    "modules/stunt_07.rim": {
+    "modules/STUNT_00.rim": {"stunt_eboqrts.are": ["m12aa_01j", "stuntroom12aa4", "****"]},
+    "modules/STUNT_03a.rim": {"stunt_levbridge.are": ["m40ad_25a", "m40ad_08d", "stuntroom40d", "****"]},
+    "modules/STUNT_06.rim": {"stunt_levbridge.are": ["m40ad_25a", "m40ad_08d", "stuntroom40d", "****"]},
+    "modules/STUNT_07.rim": {
       "stunt_ebodant.are": ["m12aa_01a", "m12aa_01o", "m12aa_01p", "****", "m12aa_01h", "m12aa_01f", "stuntroom12aa3"]
     },
-    "modules/stunt_12.rim": {
+    "modules/STUNT_12.rim": {
       "m40ad.are": [
         "m40ad_08c", "m40ad_08a", "m40ad_08b", "m40ad_24a", "m40ad_20a", "m40ad_21a", "m40ad_28a",
         "m40ad_25a", "m40ad_27a", "m40ad_08d", "m40ad_07b", "m40ad_27b"
       ]
     },
-    "modules/stunt_14.rim": {
+    "modules/STUNT_14.rim": {
       "m40ad.are": [
         "m40ad_08c", "m40ad_08a", "m40ad_08b", "m40ad_24a", "m40ad_20a", "m40ad_21a", "m40ad_28a",
         "m40ad_25a", "m40ad_27a", "m40ad_08d", "m40ad_07b", "m40ad_27b"
       ]
     },
-    "modules/stunt_16.rim": {"stunt_ebolev.are": ["m12aa_01a", "m12aa_01o", "m12aa_01p", "stuntroom12aa3", "****"]},
-    "modules/stunt_18.rim": {
+    "modules/STUNT_16.rim": {"stunt_ebolev.are": ["m12aa_01a", "m12aa_01o", "m12aa_01p", "stuntroom12aa3", "****"]},
+    "modules/STUNT_18.rim": {
       "stunt_unkhall.are": ["m44aa_01x", "m44aa_01e", "m44aa_03a", "m44aa_11a", "stuntroom44aa", "****"]
     },
-    "modules/stunt_19.rim": {
+    "modules/STUNT_19.rim": {
       "stunt_starforge.are": ["m45ad_02b", "m45ad_02a", "m45ad_01b", "m45ad_03b", "stuntroom45ad", "****"]
     },
-    "modules/stunt_31b.rim": {"m44ad.are": ["m44ad_01a", "m44ad_01x"]},
-    "modules/stunt_34.rim": {
+    "modules/STUNT_31b.rim": {"m44ad.are": ["m44ad_01a", "m44ad_01x"]},
+    "modules/STUNT_34.rim": {
       "stunt_ebosf.are": ["m12aa_01a", "m12aa_01o", "m12aa_01p", "stuntroom12aa1", "****", "m12aa_01b"]
     },
-    "modules/stunt_35.rim": {"stunt_ebocrash.are": ["m12aa_01a", "m12aa_01o", "m12aa_01p", "stuntroom12aa2", "****"]},
-    "modules/stunt_42.rim": {
+    "modules/STUNT_35.rim": {"stunt_ebocrash.are": ["m12aa_01a", "m12aa_01o", "m12aa_01p", "stuntroom12aa2", "****"]},
+    "modules/STUNT_42.rim": {
       "stunt_ebocom.are": [
         "m12aa_01c", "m12aa_01d", "m12aa_01h", "m12aa_01o", "m12aa_01n", "m12aa_01f", "****",
         "m12aa_01m"
       ]
     },
-    "modules/stunt_44.rim": {
+    "modules/STUNT_44.rim": {
       "stunt_ebocom.are": [
         "m12aa_01c", "m12aa_01d", "m12aa_01h", "m12aa_01o", "m12aa_01n", "m12aa_01f", "****",
         "m12aa_01m"
       ]
     },
-    "modules/stunt_50a.rim": {"stunt_endbridge.are": ["m01aa_07a", "stuntroom01aa1", "****", "m01aa_08c"]},
-    "modules/stunt_51a.rim": {"stunt_endbridge.are": ["m01aa_07a", "m01aa_08c", "stuntroom01aa1", "****"]},
-    "modules/stunt_54a.rim": {"stunt_endbridge.are": ["m01aa_07a", "m01aa_08c", "stuntroom01aa1", "****"]},
-    "modules/stunt_55a.rim": {"stunt_unktemp.are": ["m44ad_01x", "m44ad_01a", "stuntroom44ad"]},
-    "modules/stunt_56a.rim": {"stunt_endbridge.are": ["m01aa_07a", "m01aa_08c", "stuntroom01aa1", "****"]},
-    "modules/stunt_57.rim": {
+    "modules/STUNT_50a.rim": {"stunt_endbridge.are": ["m01aa_07a", "stuntroom01aa1", "****", "m01aa_08c"]},
+    "modules/STUNT_51a.rim": {"stunt_endbridge.are": ["m01aa_07a", "m01aa_08c", "stuntroom01aa1", "****"]},
+    "modules/STUNT_54a.rim": {"stunt_endbridge.are": ["m01aa_07a", "m01aa_08c", "stuntroom01aa1", "****"]},
+    "modules/STUNT_55a.rim": {"stunt_unktemp.are": ["m44ad_01x", "m44ad_01a", "stuntroom44ad"]},
+    "modules/STUNT_56a.rim": {"stunt_endbridge.are": ["m01aa_07a", "m01aa_08c", "stuntroom01aa1", "****"]},
+    "modules/STUNT_57.rim": {
       "stunt_unkramp.are": [
         "stuntroom41ad", "m41az_03i", "m41az_03b", "m41az_03d", "m41az_03f", "m41az_03c",
         "m41az_03a"
@@ -65064,7 +65064,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_00_s.rim": {
+    "modules/STUNT_00_s.rim": {
       "cut00_convers.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65097,7 +65097,7 @@
         "starts": [10, 8, 6, 4, 2, 0]
       }
     },
-    "modules/stunt_03a_s.rim": {
+    "modules/STUNT_03a_s.rim": {
       "m40ab_c01.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65126,7 +65126,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_06_s.rim": {
+    "modules/STUNT_06_s.rim": {
       "scene_06.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65147,7 +65147,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_07_s.rim": {
+    "modules/STUNT_07_s.rim": {
       "scene_start.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65166,7 +65166,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_12_s.rim": {
+    "modules/STUNT_12_s.rim": {
       "stunt12.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65219,7 +65219,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_14_s.rim": {
+    "modules/STUNT_14_s.rim": {
       "stunt14.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65260,7 +65260,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_16_s.rim": {
+    "modules/STUNT_16_s.rim": {
       "sc16_converse.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65279,7 +65279,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_18_s.rim": {
+    "modules/STUNT_18_s.rim": {
       "m44aa_c02.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65320,7 +65320,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_19_s.rim": {
+    "modules/STUNT_19_s.rim": {
       "19.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65343,10 +65343,10 @@
         "starts": [0]
       }
     },
-    "modules/stunt_31b_s.rim": {
+    "modules/STUNT_31b_s.rim": {
       "31b_convers.dlg": {"entries": [[{"index": 0, "is_child": false}]], "replies": [[]], "starts": [0]}
     },
-    "modules/stunt_34_s.rim": {
+    "modules/STUNT_34_s.rim": {
       "m12aa_c03_carth.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65369,7 +65369,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_35_s.rim": {
+    "modules/STUNT_35_s.rim": {
       "m12aa_c04_dlgue.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65380,7 +65380,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_42_s.rim": {
+    "modules/STUNT_42_s.rim": {
       "m12aa_c05.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65437,7 +65437,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_44_s.rim": {
+    "modules/STUNT_44_s.rim": {
       "m12aa_c06.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65524,7 +65524,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_50a_s.rim": {
+    "modules/STUNT_50a_s.rim": {
       "m01aa_c02.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65535,7 +65535,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_51a_s.rim": {
+    "modules/STUNT_51a_s.rim": {
       "cut51a_diag.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65562,7 +65562,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_54a_s.rim": {
+    "modules/STUNT_54a_s.rim": {
       "m01aa_c04.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65583,7 +65583,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_55a_s.rim": {
+    "modules/STUNT_55a_s.rim": {
       "end_55a.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65604,7 +65604,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_56a_s.rim": {
+    "modules/STUNT_56a_s.rim": {
       "m01aa_c05.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -65625,7 +65625,7 @@
         "starts": [0]
       }
     },
-    "modules/stunt_57_s.rim": {
+    "modules/STUNT_57_s.rim": {
       "m41ad_c01.dlg": {
         "entries": [
           [{"index": 0, "is_child": false}],
@@ -96548,7 +96548,7 @@
         ]
       }
     },
-    "modules/m12ab.rim": {
+    "modules/M12ab.rim": {
       "m12ab.git": {
         "creatures": [],
         "doors": [],
@@ -96931,8 +96931,8 @@
         ]
       }
     },
-    "modules/stunt_00.rim": {"stunt_eboqrts.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
-    "modules/stunt_03a.rim": {
+    "modules/STUNT_00.rim": {"stunt_eboqrts.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
+    "modules/STUNT_03a.rim": {
       "stunt_levbridge.git": {
         "creatures": [
           "n_darthmalak001", "n_admrlsaulka001", "g_sithcomm002", "g_sithcomm002", "g_sithcomm002",
@@ -96943,7 +96943,7 @@
         "placeables": []
       }
     },
-    "modules/stunt_06.rim": {
+    "modules/STUNT_06.rim": {
       "stunt_levbridge.git": {
         "creatures": [
           "n_admrlsaulka001", "n_darthmalak001", "n_sithcomf001", "n_sithcomf002", "g_sithcomm023",
@@ -96954,8 +96954,8 @@
         "placeables": []
       }
     },
-    "modules/stunt_07.rim": {"stunt_ebodant.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
-    "modules/stunt_12.rim": {
+    "modules/STUNT_07.rim": {"stunt_ebodant.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
+    "modules/STUNT_12.rim": {
       "m40ad.git": {
         "creatures": [
           "stunt12_saul", "stunt12_officer2", "stunt12_officer1", "stunt12_soldier1",
@@ -96971,7 +96971,7 @@
         ]
       }
     },
-    "modules/stunt_14.rim": {
+    "modules/STUNT_14.rim": {
       "m40ad.git": {
         "creatures": [
           "stunt14_malak", "stunt14_saul", "stunt14_bandon", "g_sithcomm002", "g_sithcomm002",
@@ -96988,15 +96988,15 @@
         ]
       }
     },
-    "modules/stunt_16.rim": {"stunt_ebolev.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
-    "modules/stunt_18.rim": {
+    "modules/STUNT_16.rim": {"stunt_ebolev.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
+    "modules/STUNT_18.rim": {
       "stunt_unkhall.git": {
         "creatures": ["n_darthmalak001", "g_wardroid005", "g_wardroid005"],
         "doors": [],
         "placeables": ["plc_invisible", "invisible001"]
       }
     },
-    "modules/stunt_19.rim": {
+    "modules/STUNT_19.rim": {
       "stunt_starforge.git": {
         "creatures": [
           "n_darthmalak001", "n_admrlsaulka001", "g_sithcomm004", "g_sithcomm005", "g_sithcomm007",
@@ -97006,23 +97006,23 @@
         "placeables": ["invisible001"]
       }
     },
-    "modules/stunt_31b.rim": {"m44ad.git": {"creatures": [], "doors": [], "placeables": ["invisible001", "light001"]}},
-    "modules/stunt_34.rim": {"stunt_ebosf.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
-    "modules/stunt_35.rim": {"stunt_ebocrash.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
-    "modules/stunt_42.rim": {
+    "modules/STUNT_31b.rim": {"m44ad.git": {"creatures": [], "doors": [], "placeables": ["invisible001", "light001"]}},
+    "modules/STUNT_34.rim": {"stunt_ebosf.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
+    "modules/STUNT_35.rim": {"stunt_ebocrash.git": {"creatures": [], "doors": [], "placeables": ["invisible001"]}},
+    "modules/STUNT_42.rim": {
       "stunt_ebocom.git": {"creatures": ["p_bastilla002", "n_yoda002"], "doors": [], "placeables": ["invisible001"]}
     },
-    "modules/stunt_44.rim": {
+    "modules/STUNT_44.rim": {
       "stunt_ebocom.git": {"creatures": ["n_yoda002", "n_dodonna001"], "doors": [], "placeables": ["invisible001"]}
     },
-    "modules/stunt_50a.rim": {
+    "modules/STUNT_50a.rim": {
       "stunt_endbridge.git": {
         "creatures": ["n_dodonna001", "n_yoda001", "n_repsold001", "n_repsold002", "n_repsold003"],
         "doors": ["sw_door_hhead1", "sw_door_hhead1"],
         "placeables": ["plc_ends", "plc_ends", "plc_btlscreen01", "invisible001"]
       }
     },
-    "modules/stunt_51a.rim": {
+    "modules/STUNT_51a.rim": {
       "stunt_endbridge.git": {
         "creatures": [
           "n_dodonna001", "n_yoda001", "n_repoff001", "n_repoff002", "n_repsold001", "n_repoff003",
@@ -97032,21 +97032,21 @@
         "placeables": ["plc_ends", "plc_ends", "btlscreen003", "invisible001"]
       }
     },
-    "modules/stunt_54a.rim": {
+    "modules/STUNT_54a.rim": {
       "stunt_endbridge.git": {
         "creatures": ["n_yoda001", "n_dodonna001", "n_repoff001", "n_repoff002", "n_repsold001"],
         "doors": ["sw_door_hhead1", "sw_door_hhead1"],
         "placeables": ["plc_ends", "plc_ends", "plc_btlscreen02", "invisible001"]
       }
     },
-    "modules/stunt_55a.rim": {
+    "modules/STUNT_55a.rim": {
       "stunt_unktemp.git": {
         "creatures": ["g_sithcomm004", "g_sithcomm005", "g_sithcomm003", "g_sithcomm006"],
         "doors": [],
         "placeables": ["invisible001"]
       }
     },
-    "modules/stunt_56a.rim": {
+    "modules/STUNT_56a.rim": {
       "stunt_endbridge.git": {
         "creatures": [
           "n_dodonna001", "n_yoda001", "n_repoff001", "n_repoff002", "n_repoff003", "n_repoff004",
@@ -97057,7 +97057,7 @@
         "placeables": ["plc_ends", "plc_ends", "invisible001"]
       }
     },
-    "modules/stunt_57.rim": {
+    "modules/STUNT_57.rim": {
       "stunt_unkramp.git": {
         "creatures": ["n_yoda001", "n_dodonna001", "n_jedicounf", "n_jedicounm", "n_jedimemf"],
         "doors": [],
@@ -100064,8 +100064,8 @@
       "yav50_trand204.ncs", "yav50_trand205.ncs", "yav50_trand206.ncs", "yav50_trandflee.utw",
       "yavinarea.utd", "yavindoor1.utd", "yavindoor2.utd", "yavpanel01.utp", "yavpanel02.utp"
     ],
-    "modules/m12ab.rim": ["m12ab.are", "m12ab.git", "module.ifo"],
-    "modules/m12ab_s.rim": [
+    "modules/M12ab.rim": ["m12ab.are", "m12ab.git", "module.ifo"],
+    "modules/M12ab_s.rim": [
       "custom002.uts", "k_heartbeat.ncs", "k_pebo_hawkhit.ncs", "k_pebo_mgheart.ncs",
       "k_pebo_mgload.ncs", "k_pebo_skybox.ncs", "k_pebo_sthcreate.ncs", "k_pebo_sthdeath2.ncs",
       "k_pebo_sthdeath3.ncs", "k_pebo_sthdeath4.ncs", "k_pebo_sthdeath5.ncs",
@@ -100911,34 +100911,34 @@
       "sw_waypoint002.utw", "sw_waypoint003.utw", "swpengin001.utp", "test.ncs", "test2.ncs",
       "test_worship.ncs"
     ],
-    "modules/stunt_00.rim": ["module.ifo", "stunt_eboqrts.are", "stunt_eboqrts.git"],
-    "modules/stunt_00_s.rim": [
+    "modules/STUNT_00.rim": ["module.ifo", "stunt_eboqrts.are", "stunt_eboqrts.git"],
+    "modules/STUNT_00_s.rim": [
       "cut00_convers.dlg", "g_jordo001.utc", "invisible001.utp", "k_medium.ncs",
       "k_medium_female.ncs", "k_pdialogue.ncs", "k_scene_start.ncs", "k_small.ncs",
       "k_small_female.ncs", "k_tall.ncs", "k_tiny.ncs", "light001.utp", "stunt_eboqrts.pth"
     ],
-    "modules/stunt_03a.rim": ["module.ifo", "stunt_levbridge.are", "stunt_levbridge.git"],
-    "modules/stunt_03a_s.rim": [
+    "modules/STUNT_03a.rim": ["module.ifo", "stunt_levbridge.are", "stunt_levbridge.git"],
+    "modules/STUNT_03a_s.rim": [
       "g_sithcomm002.utc", "g_sithcomm003.utc", "g_sithcomm004.utc", "g_sithcomm005.utc",
       "g_sithcomm006.utc", "k_scene_start.ncs", "k_stu_jumpdavik.ncs", "m40ab_c01.dlg",
       "n_admrlsaulka001.utc", "n_darthmalak001.utc", "n_sithcomf001.utc", "n_sithcomf002.utc",
       "n_sithcomm001.utc", "stunt_levbridge.pth"
     ],
-    "modules/stunt_06.rim": ["module.ifo", "stunt_levbridge.are", "stunt_levbridge.git"],
-    "modules/stunt_06_s.rim": [
+    "modules/STUNT_06.rim": ["module.ifo", "stunt_levbridge.are", "stunt_levbridge.git"],
+    "modules/STUNT_06_s.rim": [
       "g_sithcomm023.utc", "g_sithcomm024.utc", "g_sithcomm025.utc", "g_sithcomm026.utc",
       "k_scene_start.ncs", "k_stn_godavik.ncs", "k_walk.ncs", "k_walk2.ncs", "k_walk3.ncs",
       "n_admrlsaulka001.utc", "n_darthmalak001.utc", "n_sithcomf001.utc", "n_sithcomf002.utc",
       "n_sithcomf003.utc", "n_sithcomm001.utc", "n_sithcomm002.utc", "n_sithcomm003.utc",
       "scene_06.dlg", "stunt_levbridge.pth", "sw_waypoint002.utw", "sw_waypoint003.utw"
     ],
-    "modules/stunt_07.rim": ["module.ifo", "stunt_ebodant.are", "stunt_ebodant.git"],
-    "modules/stunt_07_s.rim": [
+    "modules/STUNT_07.rim": ["module.ifo", "stunt_ebodant.are", "stunt_ebodant.git"],
+    "modules/STUNT_07_s.rim": [
       "invisible001.utp", "k_scene_start.ncs", "p_bastilla001.utc", "p_carth001.utc",
       "scene_start.dlg", "stunt_ebodant.pth"
     ],
-    "modules/stunt_12.rim": ["m40ad.are", "m40ad.git", "module.ifo"],
-    "modules/stunt_12_s.rim": [
+    "modules/STUNT_12.rim": ["m40ad.are", "m40ad.git", "module.ifo"],
+    "modules/STUNT_12_s.rim": [
       "c_drdspyder001.utc", "c_drdspyder002.utc", "c_drdspyder003.utc", "c_drdspyder004.utc",
       "g_sithcomm003.utc", "g_sithcomm004.utc", "infoterm001.utp", "infoterm002.utp",
       "invisible001.utp", "invisible002.utp", "invisible003.utp", "k_ren_nextplane2.ncs",
@@ -100953,8 +100953,8 @@
       "stunt12_wp_02.utw", "stunt12_wp_03.utw", "stunt12_wp_04.utw", "stunt12_wp_05.utw",
       "stunt12_wp_06.utw", "sw_door_sith002.utd"
     ],
-    "modules/stunt_14.rim": ["m40ad.are", "m40ad.git", "module.ifo"],
-    "modules/stunt_14_s.rim": [
+    "modules/STUNT_14.rim": ["m40ad.are", "m40ad.git", "module.ifo"],
+    "modules/STUNT_14_s.rim": [
       "c_drdastro001.utc", "comppnl001.utp", "g_sithcomm002.utc", "g_sithcomm003.utc",
       "g_w_lghtsbr002.uti", "g_wardroid002.utc", "g_wardroid003.utc", "invisible001.utp",
       "invisible002.utp", "invisible003.utp", "invisible004.utp", "invisible005.utp", "m40ad.pth",
@@ -100968,19 +100968,19 @@
       "stunt14_smoke.utp", "stunt14_speak.utp", "stunt14_wp_01.utw", "stunt14_wp_02.utw",
       "stunt14_wp_03.utw", "sw_door_sith002.utd"
     ],
-    "modules/stunt_16.rim": ["module.ifo", "stunt_ebolev.are", "stunt_ebolev.git"],
-    "modules/stunt_16_s.rim": [
+    "modules/STUNT_16.rim": ["module.ifo", "stunt_ebolev.are", "stunt_ebolev.git"],
+    "modules/STUNT_16_s.rim": [
       "invisible001.utp", "k_scene_start.ncs", "p_bastilla001.utc", "p_carth001.utc", "repute.fac",
       "sc16_converse.dlg", "stunt_ebolev.pth"
     ],
-    "modules/stunt_18.rim": ["module.ifo", "stunt_unkhall.are", "stunt_unkhall.git"],
-    "modules/stunt_18_s.rim": [
+    "modules/STUNT_18.rim": ["module.ifo", "stunt_unkhall.are", "stunt_unkhall.git"],
+    "modules/STUNT_18_s.rim": [
       "g_wardroid005.utc", "invisible001.utp", "k_malak_l1.ncs", "k_malak_l2.ncs",
       "k_scene_start.ncs", "m44aa_c02.dlg", "n_darthmalak001.utc", "p_bastilla001.utc",
       "stunt_unkhall.pth"
     ],
-    "modules/stunt_19.rim": ["module.ifo", "stunt_starforge.are", "stunt_starforge.git"],
-    "modules/stunt_19_s.rim": [
+    "modules/STUNT_19.rim": ["module.ifo", "stunt_starforge.are", "stunt_starforge.git"],
+    "modules/STUNT_19_s.rim": [
       "19.dlg", "g_probedroid002.utc", "g_sithcomm003.utc", "g_sithcomm004.utc",
       "g_sithcomm005.utc", "g_sithcomm007.utc", "g_sithcomm008.utc", "g_sithcomm009.utc",
       "invisible001.utp", "k_punk_jumptpl.ncs", "k_scene_start.ncs", "n_admrlsaulka001.utc",
@@ -100988,64 +100988,64 @@
       "sw_waypoint004.utw", "sw_waypoint005.utw", "temp.utt", "wakj2.ncs", "walk04.ncs",
       "walk5.ncs", "walk6.ncs", "walk7.ncs", "warp.ncs"
     ],
-    "modules/stunt_31b.rim": ["m44ad.are", "m44ad.git", "module.ifo"],
-    "modules/stunt_31b_s.rim": [
+    "modules/STUNT_31b.rim": ["m44ad.are", "m44ad.git", "module.ifo"],
+    "modules/STUNT_31b_s.rim": [
       "31b_convers.dlg", "invisible001.utp", "k_s31b_mask.ncs", "k_scene_start.ncs",
       "k_stu_jumplev.ncs", "k_stu_setdark.ncs", "light001.utp", "m44ad.pth", "n_darthrevan001.utc",
       "n_darthrevan003.utc"
     ],
-    "modules/stunt_34.rim": ["module.ifo", "stunt_ebosf.are", "stunt_ebosf.git"],
-    "modules/stunt_34_s.rim": [
+    "modules/STUNT_34.rim": ["module.ifo", "stunt_ebosf.are", "stunt_ebosf.git"],
+    "modules/STUNT_34_s.rim": [
       "g_sithtroop002.utc", "invisible001.utp", "k_scene_start.ncs", "m12aa_c03_carth.dlg",
       "n_wookief001.utc", "p_carth001.utc", "repute.fac", "stunt_ebosf.pth"
     ],
-    "modules/stunt_35.rim": ["module.ifo", "stunt_ebocrash.are", "stunt_ebocrash.git"],
-    "modules/stunt_35_s.rim": [
+    "modules/STUNT_35.rim": ["module.ifo", "stunt_ebocrash.are", "stunt_ebocrash.git"],
+    "modules/STUNT_35_s.rim": [
       "invisible001.utp", "k_scene_start.ncs", "m12aa_c04_dlgue.dlg", "p_carth001.utc",
       "stunt_ebocrash.pth"
     ],
-    "modules/stunt_42.rim": ["module.ifo", "stunt_ebocom.are", "stunt_ebocom.git"],
-    "modules/stunt_42_s.rim": [
+    "modules/STUNT_42.rim": ["module.ifo", "stunt_ebocom.are", "stunt_ebocom.git"],
+    "modules/STUNT_42_s.rim": [
       "invisible001.utp", "k_scene_start.ncs", "m12aa_c05.dlg", "n_yoda002.utc",
       "p_bastilla002.utc", "p_carth001.utc", "stunt_ebocom.pth"
     ],
-    "modules/stunt_44.rim": ["module.ifo", "stunt_ebocom.are", "stunt_ebocom.git"],
-    "modules/stunt_44_s.rim": [
+    "modules/STUNT_44.rim": ["module.ifo", "stunt_ebocom.are", "stunt_ebocom.git"],
+    "modules/STUNT_44_s.rim": [
       "invisible001.utp", "k_medium.ncs", "k_scene_start.ncs", "k_small.ncs", "k_tall.ncs",
       "k_tiny.ncs", "m12aa_c06.dlg", "n_dodonna001.utc", "n_jedicounf001.utc", "n_yoda002.utc",
       "p_bastilla001.utc", "stunt_ebocom.pth"
     ],
-    "modules/stunt_50a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
-    "modules/stunt_50a_s.rim": [
+    "modules/STUNT_50a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
+    "modules/STUNT_50a_s.rim": [
       "invisible001.utp", "k_pstu_startmod.ncs", "k_scene_start.ncs", "m01aa_c02.dlg",
       "n_dodonna001.utc", "n_repsold001.utc", "n_repsold002.utc", "n_repsold003.utc",
       "n_yoda001.utc", "stunt_endbridge.pth"
     ],
-    "modules/stunt_51a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
-    "modules/stunt_51a_s.rim": [
+    "modules/STUNT_51a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
+    "modules/STUNT_51a_s.rim": [
       "btlscreen003.utp", "cut51a_diag.dlg", "invisible001.utp", "k_pstu_startmod.ncs",
       "k_scene_start.ncs", "n_dodonna001.utc", "n_repoff001.utc", "n_repoff002.utc",
       "n_repoff003.utc", "n_repoff004.utc", "n_repoff005.utc", "n_repsold001.utc",
       "n_repsold002.utc", "n_yoda001.utc", "stunt_endbridge.pth", "sw_waypoint002.utw",
       "sw_waypoint003.utw", "wc01_walk.ncs", "wc02_run.ncs"
     ],
-    "modules/stunt_54a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
-    "modules/stunt_54a_s.rim": [
+    "modules/STUNT_54a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
+    "modules/STUNT_54a_s.rim": [
       "btlscreen022.utp", "invisible001.utp", "k_pstu_modend.ncs", "k_scene_start.ncs",
       "m01aa_c04.dlg", "n_dodonna001.utc", "n_repoff001.utc", "n_repoff002.utc", "n_repoff003.utc",
       "n_repoff004.utc", "n_repsold001.utc", "n_repsold002.utc", "n_yoda001.utc",
       "stunt_endbridge.pth", "sw_waypoint002.utw", "sw_waypoint003.utw"
     ],
-    "modules/stunt_55a.rim": ["module.ifo", "stunt_unktemp.are", "stunt_unktemp.git"],
-    "modules/stunt_55a_s.rim": [
+    "modules/STUNT_55a.rim": ["module.ifo", "stunt_unktemp.are", "stunt_unktemp.git"],
+    "modules/STUNT_55a_s.rim": [
       "c_drdmktwo001.utc", "c_drdmktwo002.utc", "end_55a.dlg", "g_assaultdroi001.utc",
       "g_sithcomm003.utc", "g_sithcomm004.utc", "g_sithcomm005.utc", "g_sithcomm006.utc",
       "gong001.utp", "invisible001.utp", "k_endgame.ncs", "k_salute01.ncs", "k_scene_start.ncs",
       "k_stunt_end.ncs", "k_wc01.ncs", "k_wc02.ncs", "p_bastilla001.utc", "p_carth001.utc",
       "stunt_unktemp.pth", "sw_waypoint002.utw", "sw_waypoint003.utw"
     ],
-    "modules/stunt_56a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
-    "modules/stunt_56a_s.rim": [
+    "modules/STUNT_56a.rim": ["module.ifo", "stunt_endbridge.are", "stunt_endbridge.git"],
+    "modules/STUNT_56a_s.rim": [
       "invisible001.utp", "k_calldonrobe.ncs", "k_donrobe.ncs", "k_pstu_modend.ncs",
       "k_scene_start.ncs", "k_walk01.ncs", "k_walk02.ncs", "m01aa_c05.dlg", "n_dodonna001.utc",
       "n_jedicounf001.utc", "n_repoff001.utc", "n_repoff002.utc", "n_repoff003.utc",
@@ -101053,8 +101053,8 @@
       "n_repoff008.utc", "n_repoff009.utc", "n_yoda001.utc", "stunt_endbridge.pth",
       "sw_waypoint002.utw", "sw_waypoint003.utw"
     ],
-    "modules/stunt_57.rim": ["module.ifo", "stunt_unkramp.are", "stunt_unkramp.git"],
-    "modules/stunt_57_s.rim": [
+    "modules/STUNT_57.rim": ["module.ifo", "stunt_unkramp.are", "stunt_unkramp.git"],
+    "modules/STUNT_57_s.rim": [
       "bastila00c.utc", "invisible001.utp", "k_creditsplay.ncs", "k_donrobe.ncs", "k_droid.ncs",
       "k_endgame.ncs", "k_flyby.ncs", "k_getmedal.ncs", "k_givemedal.ncs", "k_pstu_modend.ncs",
       "k_scene_start.ncs", "k_wookie.ncs", "k_wookie1.ncs", "k_wookie2.ncs", "light001.utp",
@@ -110258,7 +110258,7 @@
     ],
     "rims/subglobal.rim": [],
     "rims/subglobaldx.rim": [],
-    "texturepacks/swpc_tex_gui.erf": [
+    "TexturePacks/swpc_tex_gui.erf": [
       "1024x768back.tpc", "1024x768comp0.tpc", "1024x768comp1.tpc", "1024x768load.tpc",
       "1024x768map.tpc", "1024x768pazaak.tpc", "1024x768store.tpc", "1280x960back.tpc",
       "1280x960comp0.tpc", "1280x960comp1.tpc", "1280x960load.tpc", "1280x960map.tpc",
@@ -110630,7 +110630,7 @@
       "whitebutton.tpc", "whitefill.tpc", "whitefill2.tpc", "whitetarget.tpc", "xbutton.tpc",
       "ybutton.tpc", "yellowborder.tpc", "yellowborder01.tpc", "yellowfill.tpc", "yellowtarget.tpc"
     ],
-    "texturepacks/swpc_tex_tpa.erf": [
+    "TexturePacks/swpc_tex_tpa.erf": [
       "3dgui_a00001.tpc", "Blood.tpc", "CM_Baremetal.tpc", "CM_BlackRakata.tpc", "CM_Bright.tpc",
       "CM_Caves.tpc", "CM_Czerka1.tpc", "CM_Endar.tpc", "CM_HawkBay.tpc", "CM_HawkBaym.tpc",
       "CM_Korri.tpc", "CM_LSF.tpc", "CM_LSFAD.tpc", "CM_LZA03a.tpc", "CM_M26mg.tpc",
@@ -111384,7 +111384,7 @@
       "w_lsabreblue01.tpc", "w_lsabregold01.tpc", "w_lsabregren01.tpc", "w_lsabrepurp01.tpc",
       "w_lsabrered01.tpc", "w_lsabreturq01.tpc", "w_lsabreyelo01.tpc", "window.tpc"
     ],
-    "texturepacks/swpc_tex_tpb.erf": [
+    "TexturePacks/swpc_tex_tpb.erf": [
       "3dgui_a00001.tpc", "Blood.tpc", "CM_Baremetal.tpc", "CM_BlackRakata.tpc", "CM_Bright.tpc",
       "CM_Caves.tpc", "CM_Czerka1.tpc", "CM_Endar.tpc", "CM_HawkBay.tpc", "CM_HawkBaym.tpc",
       "CM_Korri.tpc", "CM_LSF.tpc", "CM_LSFAD.tpc", "CM_LZA03a.tpc", "CM_M26mg.tpc",
@@ -112138,7 +112138,7 @@
       "w_lsabreblue01.tpc", "w_lsabregold01.tpc", "w_lsabregren01.tpc", "w_lsabrepurp01.tpc",
       "w_lsabrered01.tpc", "w_lsabreturq01.tpc", "w_lsabreyelo01.tpc", "window.tpc"
     ],
-    "texturepacks/swpc_tex_tpc.erf": [
+    "TexturePacks/swpc_tex_tpc.erf": [
       "3dgui_a00001.tpc", "Blood.tpc", "CM_Baremetal.tpc", "CM_BlackRakata.tpc", "CM_Bright.tpc",
       "CM_Caves.tpc", "CM_Czerka1.tpc", "CM_Endar.tpc", "CM_HawkBay.tpc", "CM_HawkBaym.tpc",
       "CM_Korri.tpc", "CM_LSF.tpc", "CM_LSFAD.tpc", "CM_LZA03a.tpc", "CM_M26mg.tpc",
@@ -112971,7 +112971,7 @@
     "modules/lev_m40aa_s.rim", "modules/lev_m40ab.rim", "modules/lev_m40ab_s.rim",
     "modules/lev_m40ac.rim", "modules/lev_m40ac_s.rim", "modules/lev_m40ad.rim",
     "modules/lev_m40ad_s.rim", "modules/liv_m99aa.rim", "modules/liv_m99aa_s.rim",
-    "modules/m12ab.rim", "modules/m12ab_s.rim", "modules/manm26aa.rim", "modules/manm26aa_s.rim",
+    "modules/M12ab.rim", "modules/M12ab_s.rim", "modules/manm26aa.rim", "modules/manm26aa_s.rim",
     "modules/manm26ab.rim", "modules/manm26ab_s.rim", "modules/manm26ac.rim",
     "modules/manm26ac_s.rim", "modules/manm26ad.rim", "modules/manm26ad_s.rim",
     "modules/manm26ae.rim", "modules/manm26ae_s.rim", "modules/manm26mg.rim",
@@ -112981,20 +112981,20 @@
     "modules/manm28ad.rim", "modules/manm28ad_s.rim", "modules/sta_m45aa.rim",
     "modules/sta_m45aa_s.rim", "modules/sta_m45ab.rim", "modules/sta_m45ab_s.rim",
     "modules/sta_m45ac.rim", "modules/sta_m45ac_s.rim", "modules/sta_m45ad.rim",
-    "modules/sta_m45ad_s.rim", "modules/stunt_00.rim", "modules/stunt_00_s.rim",
-    "modules/stunt_03a.rim", "modules/stunt_03a_s.rim", "modules/stunt_06.rim",
-    "modules/stunt_06_s.rim", "modules/stunt_07.rim", "modules/stunt_07_s.rim",
-    "modules/stunt_12.rim", "modules/stunt_12_s.rim", "modules/stunt_14.rim",
-    "modules/stunt_14_s.rim", "modules/stunt_16.rim", "modules/stunt_16_s.rim",
-    "modules/stunt_18.rim", "modules/stunt_18_s.rim", "modules/stunt_19.rim",
-    "modules/stunt_19_s.rim", "modules/stunt_31b.rim", "modules/stunt_31b_s.rim",
-    "modules/stunt_34.rim", "modules/stunt_34_s.rim", "modules/stunt_35.rim",
-    "modules/stunt_35_s.rim", "modules/stunt_42.rim", "modules/stunt_42_s.rim",
-    "modules/stunt_44.rim", "modules/stunt_44_s.rim", "modules/stunt_50a.rim",
-    "modules/stunt_50a_s.rim", "modules/stunt_51a.rim", "modules/stunt_51a_s.rim",
-    "modules/stunt_54a.rim", "modules/stunt_54a_s.rim", "modules/stunt_55a.rim",
-    "modules/stunt_55a_s.rim", "modules/stunt_56a.rim", "modules/stunt_56a_s.rim",
-    "modules/stunt_57.rim", "modules/stunt_57_s.rim", "modules/tar_m02aa.rim",
+    "modules/sta_m45ad_s.rim", "modules/STUNT_00.rim", "modules/STUNT_00_s.rim",
+    "modules/STUNT_03a.rim", "modules/STUNT_03a_s.rim", "modules/STUNT_06.rim",
+    "modules/STUNT_06_s.rim", "modules/STUNT_07.rim", "modules/STUNT_07_s.rim",
+    "modules/STUNT_12.rim", "modules/STUNT_12_s.rim", "modules/STUNT_14.rim",
+    "modules/STUNT_14_s.rim", "modules/STUNT_16.rim", "modules/STUNT_16_s.rim",
+    "modules/STUNT_18.rim", "modules/STUNT_18_s.rim", "modules/STUNT_19.rim",
+    "modules/STUNT_19_s.rim", "modules/STUNT_31b.rim", "modules/STUNT_31b_s.rim",
+    "modules/STUNT_34.rim", "modules/STUNT_34_s.rim", "modules/STUNT_35.rim",
+    "modules/STUNT_35_s.rim", "modules/STUNT_42.rim", "modules/STUNT_42_s.rim",
+    "modules/STUNT_44.rim", "modules/STUNT_44_s.rim", "modules/STUNT_50a.rim",
+    "modules/STUNT_50a_s.rim", "modules/STUNT_51a.rim", "modules/STUNT_51a_s.rim",
+    "modules/STUNT_54a.rim", "modules/STUNT_54a_s.rim", "modules/STUNT_55a.rim",
+    "modules/STUNT_55a_s.rim", "modules/STUNT_56a.rim", "modules/STUNT_56a_s.rim",
+    "modules/STUNT_57.rim", "modules/STUNT_57_s.rim", "modules/tar_m02aa.rim",
     "modules/tar_m02aa_s.rim", "modules/tar_m02ab.rim", "modules/tar_m02ab_s.rim",
     "modules/tar_m02ac.rim", "modules/tar_m02ac_s.rim", "modules/tar_m02ad.rim",
     "modules/tar_m02ad_s.rim", "modules/tar_m02ae.rim", "modules/tar_m02ae_s.rim",
@@ -113023,7 +113023,22 @@
     "modules/unk_m41ad.rim", "modules/unk_m41ad_s.rim", "modules/unk_m42aa.rim",
     "modules/unk_m42aa_s.rim", "modules/unk_m43aa.rim", "modules/unk_m43aa_s.rim",
     "modules/unk_m44aa.rim", "modules/unk_m44aa_s.rim", "modules/unk_m44ab.rim",
-    "modules/unk_m44ab_s.rim", "modules/unk_m44ac.rim", "modules/unk_m44ac_s.rim", "Mss32.dll",
+    "modules/unk_m44ab_s.rim", "modules/unk_m44ac.rim", "modules/unk_m44ac_s.rim",
+    "movies/01a.bik", "movies/01c.bik", "movies/01f.bik", "movies/01g.bik", "movies/02.bik",
+    "movies/03.bik", "movies/05.bik", "movies/05_1c.bik", "movies/05_2a.bik",
+    "movies/05_2c.bik", "movies/05_3a.bik", "movies/05_3c.bik", "movies/05_4a.bik",
+    "movies/05_4c.bik", "movies/05_5a.bik", "movies/05_5c.bik", "movies/05_7a.bik",
+    "movies/05_7c.bik", "movies/05_8a.bik", "movies/05_8c.bik", "movies/05_8e.bik",
+    "movies/05_9.bik", "movies/05r.bik", "movies/06a.bik", "movies/07_1.bik", "movies/07_2.bik",
+    "movies/07_3.bik", "movies/07_4.bik", "movies/08.bik", "movies/09.bik", "movies/0a.bik",
+    "movies/0b.bik", "movies/0c.bik", "movies/0d.bik", "movies/11a.bik", "movies/11b.bik",
+    "movies/17.bik", "movies/17a.bik", "movies/22a.bik", "movies/22b.bik", "movies/23a.bik",
+    "movies/23b.bik", "movies/26a.bik", "movies/26b.bik", "movies/31a.bik", "movies/33.bik",
+    "movies/43.bik", "movies/50.bik", "movies/50b.bik", "movies/51.bik", "movies/51b.bik",
+    "movies/54.bik", "movies/54b.bik", "movies/55.bik", "movies/56.bik", "movies/56b.bik",
+    "movies/biologo.bik", "movies/leclogo.bik", "movies/legal.bik", "movies/LIVE_1a.bik",
+    "movies/Live_1c.bik",
+    "Mss32.dll",
     "patch.erf", "Patchw32.dll", "rims/chargen.rim", "rims/chargendx.rim", "rims/global.rim",
     "rims/globaldx.rim", "rims/legal.rim", "rims/legaldx.rim", "rims/mainmenu.rim",
     "rims/mainmenudx.rim", "rims/miniglobal.rim", "rims/miniglobaldx.rim", "rims/subglobal.rim",
@@ -127096,9 +127111,9 @@
     "streamwaves/stn57/c01001/nstn57c01001000_.wav",
     "streamwaves/stn57/c01001/nstn57c01001004_.wav",
     "streamwaves/stn57/c01001/nstn57c01001009_.wav",
-    "streamwaves/stn57/c01001/nstn57c01001014_.wav", "swconfig.exe", "swkotor.exe", "swupdate.exe",
-    "texturepacks/swpc_tex_gui.erf", "texturepacks/swpc_tex_tpa.erf",
-    "texturepacks/swpc_tex_tpb.erf", "texturepacks/swpc_tex_tpc.erf", "utils/language.ini",
+    "streamwaves/stn57/c01001/nstn57c01001014_.wav", "swconfig.exe", "swkotor.exe", "swkotor.ini", "swupdate.exe",
+    "TexturePacks/swpc_tex_gui.erf", "TexturePacks/swpc_tex_tpa.erf",
+    "TexturePacks/swpc_tex_tpb.erf", "TexturePacks/swpc_tex_tpc.erf", "utils/language.ini",
     "utils/requirements.ini", "utils/swstub.exe", "utils/swupdateskins/updaterbkgnd1.bmp",
     "utils/updaterconfig.txt"
   ],

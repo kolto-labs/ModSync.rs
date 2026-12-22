@@ -1,6 +1,7 @@
 use super::*;
 use anyhow::{Result, ensure};
 use std::{
+    path::{Component, Path, Prefix},
     ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -129,8 +130,43 @@ fn write(path: &str, name: &str, value: &str) -> Result<()> {
 fn root(scheme: Scheme) -> String {
     format!("Software\\Classes\\{}", scheme.name())
 }
-fn values(identity: &Identity, scheme: Scheme) -> Vec<(String, String, String)> {
+// Keep the canonical path for ownership and give the shell a DOS or UNC path.
+fn shell_executable(executable: &str) -> Option<String> {
+    let path = Path::new(executable);
+    let Component::Prefix(prefix) = path.components().next()? else {
+        return None;
+    };
+    let shell = match prefix.kind() {
+        Prefix::VerbatimDisk(_) => executable.strip_prefix(r"\\?\")?.to_owned(),
+        Prefix::VerbatimUNC(..) => format!(r"\\{}", executable.strip_prefix(r"\\?\UNC\")?),
+        Prefix::Disk(_) | Prefix::UNC(..) => executable.to_owned(),
+        _ => return None,
+    };
+    let candidate = Path::new(&shell);
+    // Removing the prefix changes Windows' handling of some names.
+    if !candidate.is_absolute() || candidate.canonicalize().ok()?.as_os_str() != path.as_os_str() {
+        return None;
+    }
+    Some(shell)
+}
+fn launch_values(scheme: Scheme, executable: &str) -> [(String, String, String); 2] {
     let root = root(scheme);
+    [
+        (
+            format!("{root}\\DefaultIcon"),
+            String::new(),
+            format!("\"{executable}\",0"),
+        ),
+        (
+            format!("{root}\\shell\\open\\command"),
+            String::new(),
+            format!("\"{executable}\" gui --protocol \"%1\""),
+        ),
+    ]
+}
+fn values(identity: &Identity, scheme: Scheme, executable: &str) -> Vec<(String, String, String)> {
+    let root = root(scheme);
+    let [icon, command] = launch_values(scheme, executable);
     vec![
         (
             root.clone(),
@@ -138,16 +174,8 @@ fn values(identity: &Identity, scheme: Scheme) -> Vec<(String, String, String)> 
             format!("URL:{} Protocol", scheme.name()),
         ),
         (root.clone(), "URL Protocol".into(), String::new()),
-        (
-            format!("{root}\\DefaultIcon"),
-            String::new(),
-            format!("\"{}\",0", identity.executable),
-        ),
-        (
-            format!("{root}\\shell\\open\\command"),
-            String::new(),
-            format!("\"{}\" gui --protocol \"%1\"", identity.executable),
-        ),
+        icon,
+        command,
         (
             root,
             "ModSyncOwnership".into(),
@@ -164,11 +192,23 @@ fn selected(scheme: Scheme) -> Result<Option<String>> {
         "ProgId",
     )
 }
-fn status(identity: &Identity, scheme: Scheme) -> Result<SchemeReport> {
+fn matches_values(identity: &Identity, scheme: Scheme, executable: &str) -> Result<bool> {
+    let mut matches = true;
+    for (path, name, value) in values(identity, scheme, executable) {
+        matches &= read(&path, &name)?.as_deref() == Some(value.as_str());
+    }
+    Ok(matches)
+}
+fn status(
+    identity: &Identity,
+    scheme: Scheme,
+    shell: Option<&str>,
+) -> Result<(SchemeReport, bool)> {
     let choice = selected(scheme)?;
     let root = root(scheme);
     let owner = read(&root, "ModSyncOwnership")?;
     let handler = read(&format!("{root}\\shell\\open\\command"), "")?;
+    let mut legacy = false;
     let state = if choice
         .as_deref()
         .is_some_and(|value| !value.eq_ignore_ascii_case(scheme.name()))
@@ -179,11 +219,12 @@ fn status(identity: &Identity, scheme: Scheme) -> Result<SchemeReport> {
     } else if let Some(owner) = owner {
         match serde_json::from_str::<Identity>(&owner) {
             Ok(owner) if owner == *identity => {
-                let mut equal = true;
-                for (path, name, value) in values(identity, scheme) {
-                    equal &= read(&path, &name)?.as_deref() == Some(value.as_str());
-                }
-                if equal {
+                let current = shell
+                    .map(|path| matches_values(identity, scheme, path))
+                    .transpose()?
+                    .unwrap_or(false);
+                legacy = !current && matches_values(identity, scheme, &identity.executable)?;
+                if current || legacy {
                     State::Owned
                 } else {
                     State::OtherModSync
@@ -195,14 +236,18 @@ fn status(identity: &Identity, scheme: Scheme) -> Result<SchemeReport> {
     } else {
         State::Foreign
     };
-    Ok(SchemeReport {
-        scheme,
-        state,
-        handler: choice.or(handler),
-        changed: false,
-        message: None,
-    })
+    Ok((
+        SchemeReport {
+            scheme,
+            state,
+            handler: choice.or(handler),
+            changed: false,
+            message: legacy.then(|| "Register again to repair the Windows launch path".into()),
+        },
+        legacy,
+    ))
 }
+
 fn exact_shape(path: &str, subkeys: u32, values: u32) -> Result<()> {
     let key = opened(path, false, false)?.context("Owned registry branch missing")?;
     let mut actual_subkeys = 0;
@@ -229,6 +274,39 @@ fn exact_shape(path: &str, subkeys: u32, values: u32) -> Result<()> {
     );
     Ok(())
 }
+fn check_owned_shape(scheme: Scheme) -> Result<()> {
+    let root = root(scheme);
+    for (path, subkeys, value_count) in [
+        (root.clone(), 2, 3),
+        (format!("{root}\\DefaultIcon"), 0, 1),
+        (format!("{root}\\shell"), 1, 0),
+        (format!("{root}\\shell\\open"), 1, 0),
+        (format!("{root}\\shell\\open\\command"), 0, 1),
+    ] {
+        exact_shape(&path, subkeys, value_count)?;
+    }
+    Ok(())
+}
+fn repair_legacy(identity: &Identity, scheme: Scheme, executable: &str) -> Result<()> {
+    check_owned_shape(scheme)?;
+    ensure!(
+        status(identity, scheme, Some(executable))?.1,
+        "Handler changed before repair"
+    );
+    let [
+        (icon, icon_name, icon_value),
+        (command, command_name, command_value),
+    ] = launch_values(scheme, executable);
+    write(&icon, &icon_name, &icon_value)?;
+    if let Err(error) = write(&command, &command_name, &command_value) {
+        let [(icon, name, original), _] = launch_values(scheme, &identity.executable);
+        write(&icon, &name, &original).with_context(|| {
+            format!("Repair failed ({error}); could not restore the original icon")
+        })?;
+        return Err(error);
+    }
+    Ok(())
+}
 pub(super) fn run(
     operation: &'static str,
     request: &Request,
@@ -245,9 +323,19 @@ pub(super) fn run(
         !identity.executable.contains('"'),
         "Protocol executable cannot contain quotes"
     );
+    let shell = shell_executable(&identity.executable);
+    if operation == "register" {
+        ensure!(
+            shell.is_some(),
+            "Windows cannot launch this executable path through the shell. Move ModSync to a normal drive or network path and register again."
+        );
+    }
     let mut entries = Vec::new();
+    let mut legacy = Vec::new();
     for scheme in &request.schemes {
-        entries.push(status(identity, *scheme)?);
+        let (entry, needs_repair) = status(identity, *scheme, shell.as_deref())?;
+        entries.push(entry);
+        legacy.push(needs_repair);
     }
     check_confirmed(request, displayed, "windows", &entries)?;
     if operation == "register" && !request.replace {
@@ -264,40 +352,40 @@ pub(super) fn run(
         entries: Vec::new(),
         warnings: Vec::new(),
     };
-    for mut entry in entries {
+    for (mut entry, legacy) in entries.into_iter().zip(legacy) {
         ensure!(
             !flag.load(Ordering::Acquire),
             "Protocol registration cancelled"
         );
-        if operation == "register" && entry.state != State::Owned {
+        if operation == "register" && (legacy || entry.state != State::Owned) {
             ensure!(
                 selected(entry.scheme)?
                     .as_deref()
                     .is_none_or(|value| value.eq_ignore_ascii_case(entry.scheme.name())),
                 "Windows UserChoice selects another handler; change the default through Windows Settings before registration can become active"
             );
-            for (path, name, value) in values(identity, entry.scheme) {
-                write(&path, &name, &value)?;
+            let executable = shell
+                .as_deref()
+                .expect("validated shell path for registration");
+            if legacy {
+                repair_legacy(identity, entry.scheme, executable)?;
+            } else {
+                for (path, name, value) in values(identity, entry.scheme, executable) {
+                    write(&path, &name, &value)?;
+                }
             }
-            entry = status(identity, entry.scheme)?;
+            let (registered, still_legacy) = status(identity, entry.scheme, Some(executable))?;
+            entry = registered;
             ensure!(
-                entry.state == State::Owned,
+                entry.state == State::Owned && !still_legacy,
                 "Registry registration did not become the active owned handler"
             );
             entry.changed = true;
         } else if operation == "unregister" && entry.state == State::Owned {
+            check_owned_shape(entry.scheme)?;
             let root = root(entry.scheme);
-            for (path, subkeys, value_count) in [
-                (root.clone(), 2, 3),
-                (format!("{root}\\DefaultIcon"), 0, 1),
-                (format!("{root}\\shell"), 1, 0),
-                (format!("{root}\\shell\\open"), 1, 0),
-                (format!("{root}\\shell\\open\\command"), 0, 1),
-            ] {
-                exact_shape(&path, subkeys, value_count)?;
-            }
             ensure!(
-                status(identity, entry.scheme)?.state == State::Owned,
+                status(identity, entry.scheme, shell.as_deref())?.0.state == State::Owned,
                 "Handler changed before unregister"
             );
             for suffix in [
@@ -314,7 +402,7 @@ pub(super) fn run(
                     "Remove owned registry branch failed: {error}"
                 );
             }
-            entry = status(identity, entry.scheme)?;
+            entry = status(identity, entry.scheme, shell.as_deref())?.0;
             entry.changed = true;
         } else if operation == "unregister" {
             entry.message = Some("Foreign/newer/channel handler preserved".into());
