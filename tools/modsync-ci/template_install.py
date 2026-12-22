@@ -64,7 +64,7 @@ distance=7
 File0={AREA}
 {{gff}}
 [{AREA}]
-!Destination=modules\study.mod
+!Destination={{study_module}}
 Comments={AREA_COMMENT}
 
 {{sections}}[CompileList]
@@ -75,7 +75,7 @@ Comments={AREA_COMMENT}
 
 STRUCTURED_SECTIONS = {
     "tlk": "StrRef7=0\n",
-    "install": r"Install_folder0=modules\fixture_scope.mod" + "\n",
+    "install": "Install_folder0={fixture_module}\n",
     "tables": f"Table1={FIXTURE_TABLE}\nTable2={GLOBAL_CATALOG}\nTable3={SPELL_TABLE}\n",
     "compile": f"File0={COMPILE_SOURCE}\n",
     "gff": f"File1={FIXTURE_ARE}\nFile2={FIXTURE_GIT}\nFile3={FIXTURE_DLG}\n",
@@ -99,16 +99,16 @@ name={FIXTURE_GLOBAL}
 type=Boolean
 
 [{FIXTURE_ARE}]
-!Destination=modules\fixture_scope.mod
+!Destination={{fixture_module}}
 Rooms\1\EnvAudio=7
 Rooms\1\AmbientScale=0.5
 
 [{FIXTURE_GIT}]
-!Destination=modules\fixture_scope.mod
+!Destination={{fixture_module}}
 Placeable List\1\TemplateResRef=fixture_second
 
 [{FIXTURE_DLG}]
-!Destination=modules\fixture_scope.mod
+!Destination={{fixture_module}}
 EntryList\1\RepliesList\0\IsChild=0
 ReplyList\1\EntriesList\0\Active=fixture_guard
 
@@ -118,6 +118,7 @@ ReplyList\1\EntriesList\0\Active=fixture_guard
 
 @dataclass
 class StructuredPatch:
+    module_path: str
     members: dict[str, bytes]
     module_before: dict[str, str]
     documents: dict[str, dict]
@@ -128,28 +129,49 @@ class StructuredPatch:
     tlk: bytes
 
 
+def fixture_layout_path(path: str, files: list[str]) -> str:
+    directory, name = path.split("/", 1)
+    spellings = {
+        parent for entry in files
+        for parent, slash, _ in [entry.partition("/")]
+        if slash and parent.casefold() == directory
+    }
+    if len(spellings) == 1:
+        directory, = spellings
+    return f"{directory}/{name}"
+
+
+def generated_fixture_path(path: str, manifest: dict[str, str]) -> str:
+    matches = [entry for entry in manifest if entry.casefold() == path.casefold()]
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one generated fixture path for {path}, found {matches}")
+    return matches[0]
+
+
 def overlay_fixture(layout: dict, game: str) -> None:
     """Add the original guide's patch targets to the projected inventory."""
-    layout["files"].extend([FIXTURE_MODULE, FIXTURE_BIF, FIXTURE_AUDIO.as_posix()])
+    fixture_module = fixture_layout_path(FIXTURE_MODULE, layout["files"])
+    fixture_audio = fixture_layout_path(FIXTURE_AUDIO.as_posix(), layout["files"])
+    layout["files"].extend([fixture_module, FIXTURE_BIF, fixture_audio])
     fixture_bif_members = [FIXTURE_TABLE]
     if not any(name.casefold() == "nwscript.nss"
                for members in layout.get("bif_members", {}).values() for name in members):
         fixture_bif_members.append("nwscript.nss")
     additions = {
         "capsule_members": {
-            FIXTURE_MODULE: [
+            fixture_module: [
                 "module.ifo", FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG, FIXTURE_SCRIPT,
                 "fixture_crate.utp", "fixture_second.utp",
             ],
         },
         "capsule_area_rooms": {
-            FIXTURE_MODULE: {FIXTURE_ARE: ["fixture_room_b", "fixture_room_a"]},
+            fixture_module: {FIXTURE_ARE: ["fixture_room_b", "fixture_room_a"]},
         },
         "capsule_git_instances": {
-            FIXTURE_MODULE: {FIXTURE_GIT: {"placeables": ["fixture_crate", "fixture_crate"]}},
+            fixture_module: {FIXTURE_GIT: {"placeables": ["fixture_crate", "fixture_crate"]}},
         },
         "capsule_dialogues": {
-            FIXTURE_MODULE: {FIXTURE_DLG: {
+            fixture_module: {FIXTURE_DLG: {
                 "starts": [1, 0],
                 "entries": [[{"index": 1}], [{"index": 0, "is_child": True}]],
                 "replies": [[], [{"index": 1}]],
@@ -227,9 +249,11 @@ def set_field(fields: list[dict], name: str, kind: str, old, new) -> None:
     target["value"] = new
 
 
-def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: dict) -> StructuredPatch:
+def prepare_structured(
+    kq: Path, work: Path, game: Path, study: Path, layout: dict, fixture_module: str,
+) -> StructuredPatch:
     module = work / "before-fixture-module"
-    unpack_module(kq, game / FIXTURE_MODULE, module)
+    unpack_module(kq, game / fixture_module, module)
     before = game_manifest(module)
     are, git, dlg = (area_document(kq, module / name) for name in (FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG))
     rooms = field(are["fields"], "Rooms")["value"]
@@ -294,6 +318,7 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: di
     if json.loads(subprocess.check_output(header, text=True))["source"] != "chitin":
         raise ValueError("expected the original script interface in the generated BIF")
     return StructuredPatch(
+        module_path=fixture_module,
         members={
             **{name: (module / name).read_bytes() for name in (FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG)},
             FIXTURE_SCRIPT: (study / "study_cross.ncs").read_bytes(),
@@ -315,7 +340,7 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: di
 
 
 def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) -> dict[str, str]:
-    path = game / FIXTURE_MODULE
+    path = game / patch.module_path
     after = work / "after-fixture-module"
     unpack_module(kq, path, after)
     for name, expected in patch.documents.items():
@@ -362,7 +387,7 @@ def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) 
             or actions != [(1, 1)] or text != [[COMPILED_TEXT]]):
         raise ValueError("compiled fixture does not call PrintString with the authored message")
     return {
-        FIXTURE_MODULE: digest(path),
+        patch.module_path: digest(path),
         table_path: digest(game / table_path),
         catalog_path: digest(game / catalog_path),
         spells_path: digest(game / spells_path),
@@ -390,12 +415,20 @@ def game_manifest(game: Path) -> dict[str, str]:
     }
 
 
-def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dict[str, str]) -> str:
+def verify_projected_inventory(
+    kq: Path, game: Path, layout: dict, manifest: dict[str, str], *, exact_path_case: bool = False,
+) -> str:
     present = {path.casefold() for path in manifest}
     missing_files = {path.casefold() for path in layout["files"]} - present
     missing_data = sorted(path for path in missing_files if Path(path).suffix not in RETAIL_BINARY_EXTENSIONS)
     if missing_data:
         raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
+    if exact_path_case:
+        wrong_case = sorted(
+            path for path in layout["files"] if path not in manifest and path.casefold() in present
+        )
+        if wrong_case:
+            raise ValueError(f"Projected game paths have incorrect case: {wrong_case[:5]}")
     archive_fields = ("bif_members", "capsule_members")
     def archive_paths(inventory: dict) -> set[tuple[str, str]]:
         return {
@@ -434,17 +467,24 @@ def verify_projected_inventory(kq: Path, game: Path, layout: dict, manifest: dic
         "archive_members": sorted(observed),
         "missing_retail_binaries": sorted(missing_files),
     }
+    if exact_path_case:
+        evidence["exact_projected_paths"] = sorted(path for path in layout["files"] if path in manifest)
     return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
 def make_mod(
     work: Path, original_area: bytes, structured: StructuredPatch | None, audio: bytes | None,
+    *, study_module: str = MODULE, audio_path: str = FIXTURE_AUDIO.as_posix(),
 ) -> tuple[Path, Path]:
     mods = work / "mods"
     mods.mkdir()
     archive = mods / (ARCHIVE + ".zip")
     sections = STRUCTURED_SECTIONS.copy() if structured else dict.fromkeys(STRUCTURED_SECTIONS, "")
+    sections["study_module"] = study_module.replace("/", "\\")
     if structured:
+        fixture_module = structured.module_path.replace("/", "\\")
+        sections["install"] = sections["install"].format(fixture_module=fixture_module)
+        sections["sections"] = sections["sections"].format(fixture_module=fixture_module)
         sections["sections"] += f"""[{SPELL_TABLE}]
 ChangeRow0=fixture_spell_label
 
@@ -471,7 +511,7 @@ label={SPELL_LABEL}
             {
                 "Action": "CopyFile",
                 "Source": [f"<<modDirectory>>/{REVIEWED_SLOT}/{FIXTURE_AUDIO_MEMBER.as_posix()}"],
-                "Destination": f"<<gameDirectory>>/{FIXTURE_AUDIO.as_posix()}",
+                "Destination": f"<<gameDirectory>>/{audio_path}",
                 "Overwrite": True,
             },
         ]
@@ -659,8 +699,12 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
-    inventory_sha256 = (verify_projected_inventory(args.kq, game, structured_layout, manifest)
-                        if structured_layout is not None else None)
+    inventory_sha256 = (
+        verify_projected_inventory(
+            args.kq, game, structured_layout, manifest, exact_path_case=args.exact_layout_case,
+        )
+        if structured_layout is not None else None
+    )
 
     before = camera_table(args.kq, game)
     target = next((row for row in before if row["_row"] == "1"), None)
@@ -669,7 +713,8 @@ def install(args: argparse.Namespace) -> None:
     table = game / "override" / TABLE
     before_hash = manifest["override/" + TABLE]
     expected = [dict(row, distance="7") if row is target else row for row in before]
-    module = game / MODULE
+    study_module = generated_fixture_path(MODULE, manifest)
+    module = game / study_module
     before_module = work / "before-module"
     unpack_module(args.kq, module, before_module)
     expected_area = area_document(args.kq, before_module / AREA)
@@ -678,18 +723,26 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("expected an empty Comments field in the original area")
     comments[0]["value"] = AREA_COMMENT
     structured = (
-        prepare_structured(args.kq, work, game, before_module, structured_layout)
+        prepare_structured(
+            args.kq, work, game, before_module, structured_layout,
+            generated_fixture_path(FIXTURE_MODULE, manifest),
+        )
         if structured_layout is not None else None
     )
     audio = None
+    audio_path = FIXTURE_AUDIO.as_posix()
     if structured is not None:
+        audio_path = generated_fixture_path(audio_path, manifest)
         audio = (Path(__file__).parent / "fixtures" / "ci" / "original-replacement-tone.mp3").read_bytes()
-        original_audio = (game / FIXTURE_AUDIO).read_bytes()
+        original_audio = (game / audio_path).read_bytes()
         if len(original_audio) < 2 or original_audio[0] != 0xFF or original_audio[1] & 0xE0 != 0xE0:
             raise ValueError("expected a raw MPEG frame at the generated audio path")
         if original_audio == audio:
             raise ValueError("expected the replacement audio to differ from the fixture baseline")
-    guide, archive = make_mod(work, (before_module / AREA).read_bytes(), structured, audio)
+    guide, archive = make_mod(
+        work, (before_module / AREA).read_bytes(), structured, audio,
+        study_module=study_module, audio_path=audio_path,
+    )
     log = work / "install.log"
     desktop_receipt = None
     if args.mode == "gui":
@@ -738,24 +791,24 @@ def install(args: argparse.Namespace) -> None:
         extracted_audio = archive.parent / REVIEWED_SLOT / FIXTURE_AUDIO_MEMBER
         if extracted_audio.read_bytes() != audio:
             raise ValueError("expected ExtractTo and CopyFile to preserve the replacement in the owned slot")
-        if (game / FIXTURE_AUDIO).read_bytes() != audio:
+        if (game / audio_path).read_bytes() != audio:
             raise ValueError("expected installed audio to match the original replacement byte for byte")
-        fixture_files[FIXTURE_AUDIO.as_posix()] = hashlib.sha256(audio).hexdigest()
+        fixture_files[audio_path] = hashlib.sha256(audio).hexdigest()
 
     installed = game_manifest(game)
     expected_files = {
         **manifest,
         "override/" + TABLE: after_hash,
-        MODULE: digest(module),
+        study_module: digest(module),
         **fixture_files,
         **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
     }
     if installed != expected_files:
         raise ValueError("unexpected game tree changes outside the declared fixture targets")
     save_json(work / "installed-manifest.json", installed)
-    comparison = {**installed, MODULE: module_content_hash(module)}
+    comparison = {**installed, study_module: module_content_hash(module)}
     if structured:
-        comparison[FIXTURE_MODULE] = module_content_hash(game / FIXTURE_MODULE)
+        comparison[structured.module_path] = module_content_hash(game / structured.module_path)
     save_json(work / "comparison-manifest.json", comparison)
     receipt = {
         "schema_version": 7 if structured else 3,
@@ -787,8 +840,8 @@ def install(args: argparse.Namespace) -> None:
         receipt["spell_table_sha256"] = fixture_files["override/" + SPELL_TABLE]
         receipt["spell_source"] = structured.spell_source
         receipt["spell_row_label"] = structured.spells[-1]["_row"]
-        receipt["audio_before_sha256"] = manifest[FIXTURE_AUDIO.as_posix()]
-        receipt["audio_after_sha256"] = fixture_files[FIXTURE_AUDIO.as_posix()]
+        receipt["audio_before_sha256"] = manifest[audio_path]
+        receipt["audio_after_sha256"] = fixture_files[audio_path]
 
     if inventory_sha256 is not None:
         receipt["projected_inventory_sha256"] = inventory_sha256
@@ -809,6 +862,7 @@ def main() -> None:
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--layout", type=Path, help="projected kq fixture inventory JSON")
     parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
+    parser.add_argument("--exact-layout-case", action="store_true", help="require the physical spelling of listed paths")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
     )
@@ -816,6 +870,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.structured_fixture and args.layout is None:
         parser.error("--structured-fixture requires --layout")
+    if args.exact_layout_case and not args.structured_fixture:
+        parser.error("--exact-layout-case requires --structured-fixture")
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
         parser.error("--patcher must be supplied exactly for the holo-patcher backend")
     args.kq = args.kq.resolve(strict=True)
