@@ -53,8 +53,10 @@ respective game inputs.
 Each selected game has one job that builds both application variants and
 installs the original guide with both patchers. Each installation gets a
 fresh game root. The comparison check requires all expected receipts and
-compares the baseline and installed tree hashes. Fork PRs run the separate
-build and tooling workflows.
+compares the baseline and installed tree hashes. The guide checks rename,
+delete, and duplicate-texture cleanup in a dedicated fixture directory.
+An unpaired texture and the same filename in a nested directory must survive.
+Fork PRs run the separate build and tooling workflows.
 
 ## Run guide installation qualification
 
