@@ -47,19 +47,81 @@ def owns_command(binary, scheme):
         command, kind = winreg.QueryValueEx(key, "")
     match = re.fullmatch(r'"([^"]+)" gui --protocol "%1"', command)
     require(kind == winreg.REG_SZ and match is not None
+            and not match[1].startswith((r"\\?" + "\\", r"\\." + "\\"))
             and Path(match[1]).samefile(binary),
             f"Unexpected registered command for {scheme}: {command!r}")
     return command
 
 
-def set_owned_command(scheme, expected, replacement):
-    path = f"Software\\Classes\\{scheme}\\shell\\open\\command"
+def registry_value(path, name=""):
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+        value, kind = winreg.QueryValueEx(key, name)
+        require(kind == winreg.REG_SZ, f"Unexpected registry value kind for {path}")
+        return value
+
+
+def replace_registry_value(path, expected, value):
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
                        winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
         current, kind = winreg.QueryValueEx(key, "")
         require(kind == winreg.REG_SZ and current == expected,
-                f"Own test command changed unexpectedly for {scheme}")
-        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, replacement)
+                f"Test-owned registry value changed unexpectedly for {path}")
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, value)
+
+
+def verify_legacy_repair(binary, commands):
+    idempotent = register(binary, "register")
+    require(all(not row["changed"] for row in idempotent["entries"]),
+            "A current registration should already be up to date")
+    owners = {}
+    changes = []
+    try:
+        for scheme, command in commands.items():
+            root = f"Software\\Classes\\{scheme}"
+            owner = registry_value(root, "ModSyncOwnership")
+            owners[root] = owner
+            canonical = json.loads(owner)["executable"]
+            require(canonical.startswith(r"\\?" + "\\") and Path(canonical).samefile(binary),
+                    "Ownership should retain the verbatim path of the installed executable")
+            ordinary = command.split('"')[1]
+            values = [
+                (root + "\\DefaultIcon", f'"{ordinary}",0', f'"{canonical}",0'),
+                (root + "\\shell\\open\\command", command, f'"{canonical}" gui --protocol "%1"'),
+            ]
+            for path, current, legacy in values:
+                replace_registry_value(path, current, legacy)
+                changes.append((path, current, legacy))
+        legacy_status = register(binary, "status")
+        require(states(legacy_status) == {scheme: "owned" for scheme in commands},
+                "Exact legacy entries should remain owned")
+        repaired = register(binary, "register")
+        require(states(repaired) == states(legacy_status)
+                and all(row["changed"] for row in repaired["entries"]),
+                "Registration did not report repairing both legacy handlers")
+        for path, expected, _ in changes:
+            require(registry_value(path) == expected, f"Legacy value remained at {path}")
+        for path, owner in owners.items():
+            require(registry_value(path, "ModSyncOwnership") == owner,
+                    f"Repair changed the owner at {path}")
+        icon_path, current_icon, legacy_icon = changes[0]
+        replace_registry_value(icon_path, current_icon, legacy_icon)
+        mixed = register(binary, "status")
+        require(states(mixed) == {"modsync": "otherModSync", "nxm": "owned"},
+                "A mix of current and legacy values must require explicit replacement")
+        refusal = subprocess.run(
+            [str(binary), "protocol", "register", "--executable", str(binary), "--json"],
+            encoding="utf-8", capture_output=True, timeout=25,
+        )
+        require(refusal.returncode != 0 and registry_value(icon_path) == legacy_icon
+                and all(owns_command(binary, scheme) == command
+                        for scheme, command in commands.items()),
+                "The mixed registration was not preserved")
+        return {"idempotent": idempotent, "legacy": legacy_status, "repaired": repaired,
+                "mixed": mixed, "mixed_refused": True}
+    finally:
+        for path, current, legacy in reversed(changes):
+            if registry_value(path) == legacy:
+                replace_registry_value(path, legacy, current)
 
 
 def primary(native, binary):
@@ -104,7 +166,6 @@ def run(args, receipt):
     rule = "ModSync-protocol-proof-" + uuid.uuid4().hex
     recording = None
     registered = False
-    controls = {}
     try:
         receipt["firewall"] = json.loads(firewall(binary, rule))
         registered = True
@@ -115,19 +176,7 @@ def run(args, receipt):
         recording = Recording(args.ffmpeg.resolve(), out)
         require(recording.ready.wait(15), "Desktop capture did not start")
 
-        cold_uri = "modsync://install?url=" + quote("https://cold-fixture.invalid/first.toml", safe="")
-        try:
-            os.startfile(cold_uri)
-        except PermissionError as error:
-            require(error.winerror == 5, str(error))
-            receipt["original_shell_error"] = str(error)
-            plain = f'"{binary}" gui --protocol "%1"'
-            for scheme, command in receipt["association_commands"].items():
-                require(command != plain, "Control would use the existing command")
-                set_owned_command(scheme, command, plain)
-                controls[scheme] = (plain, command)
-            receipt["control_command"] = plain
-            os.startfile(cold_uri)
+        os.startfile("modsync://install?url=" + quote("https://cold-fixture.invalid/first.toml", safe=""))
         pid, hwnd = wait_for("primary ModSync window", lambda: primary(native, binary))
         control(hwnd, "open modsync build link")
         write(out / "cold-uia.json", tree(hwnd))
@@ -153,14 +202,13 @@ def run(args, receipt):
         native.click(hwnd, control(hwnd, "stop and close"))
         wait_for("native window close", lambda: not native.api("IsWindow", W.BOOL, W.HWND)(hwnd))
         receipt["native_close"] = True
+        receipt["legacy_repair"] = verify_legacy_repair(binary, receipt["association_commands"])
     finally:
         try:
             if recording:
                 receipt["recording"] = recording.stop()
         finally:
             try:
-                for scheme, (current, original) in controls.items():
-                    set_owned_command(scheme, current, original)
                 if registered:
                     receipt["unregistered"] = register(binary, "unregister")
                     receipt["associations_after"] = register(binary, "status")
@@ -182,6 +230,6 @@ if __name__ == "__main__":
     receipt = {"status": "unverified", "proof_sha": args.proof_sha}
     try:
         run(args, receipt)
-        receipt["status"] = "control_verified" if "control_command" in receipt else "verified"
+        receipt["status"] = "verified"
     finally:
         write(args.output / "protocol-verification.json", receipt)
