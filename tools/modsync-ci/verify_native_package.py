@@ -111,8 +111,10 @@ def main():
         require(digest(internal_build) == digest(build_path), "Embedded build receipt differs")
         binary_sha = digest(binary)
         require(binary_sha == build["binaries"]["modsync"], "Shipped executable differs from build receipt")
+        launcher_sha = None
         if windows:
-            require(digest(root / "modsync-gui.exe") == build["binaries"]["modsync-gui"],
+            launcher_sha = digest(root / "modsync-gui.exe")
+            require(launcher_sha == build["binaries"]["modsync-gui"],
                     "Shipped GUI launcher differs from build receipt")
         args.receipt.write_text(json.dumps({
             "sourceCommit": args.commit, "target": args.target, "runId": args.run,
@@ -120,6 +122,7 @@ def main():
             "archiveSha256": package["sha256"], "buildReceiptSha256": digest(build_path),
             "manifestSha256": digest(manifest_path), "binarySha256": binary_sha,
             "binaryPath": str(binary.resolve()),
+            **({"launcherSha256": launcher_sha} if launcher_sha else {}),
         }, indent=2) + "\n", encoding="utf-8")
     except BaseException:
         shutil.rmtree(args.output)

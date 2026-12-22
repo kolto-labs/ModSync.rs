@@ -1,7 +1,7 @@
-name: Native Windows packaged tray proof
+name: Native Windows packaged GUI launcher proof
 on:
   push:
-    branches: [codex/modsync-packaged-tray-proof]
+    branches: [codex/modsync-packaged-windows-launcher]
     paths:
       - .github/workflows/windows-desktop-proof.yml
       - tools/modsync-ci/windows_desktop_proof.py
@@ -18,7 +18,7 @@ env:
   PACKAGE_TARGET: x86_64-pc-windows-msvc
 jobs:
   desktop:
-    if: github.ref == 'refs/heads/codex/modsync-packaged-tray-proof'
+    if: github.ref == 'refs/heads/codex/modsync-packaged-windows-launcher'
     runs-on: windows-2025
     timeout-minutes: 65
     steps:
@@ -72,6 +72,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Package verification failed' }
           $binary = (Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).binaryPath
           "PACKAGED_BINARY=$binary" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $launcher = Join-Path (Split-Path -Parent $binary) 'modsync-gui.exe'
+          "PACKAGED_LAUNCHER=$launcher" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Stage application-local software OpenGL for the hosted VM
         timeout-minutes: 5
         shell: pwsh
@@ -110,7 +112,7 @@ jobs:
         env:
           PROOF_SHA: ${{ github.sha }}
         run: |
-          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary "$env:PACKAGED_BINARY" --package-receipt "$env:RUNNER_TEMP/native-desktop/package.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop" --tray-opt-in --tray-transfer --tray-controls
+          python tools/modsync-ci/windows_desktop_proof.py --app-source _tray_app --binary "$env:PACKAGED_BINARY" --launcher "$env:PACKAGED_LAUNCHER" --package-receipt "$env:RUNNER_TEMP/native-desktop/package.json" --proof-sha $env:PROOF_SHA --ffmpeg "$env:RECORDER_PATH" --output "$env:RUNNER_TEMP/native-desktop" --tray-opt-in --tray-transfer --tray-controls
           if ($LASTEXITCODE) { throw 'Recorded desktop proof blocked; inspect distinct acceptance states' }
       - name: Retain recording and receipts without release publication
         if: always()

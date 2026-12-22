@@ -47,6 +47,44 @@ def powershell(script, env=None, timeout=20, executable="powershell.exe"):
     return run.stdout.strip()
 
 
+class LauncherProcess:
+    """The launcher waits for its companion and forwards the companion exit status."""
+
+    def __init__(self, launcher, binary):
+        self.launcher = launcher
+        self.pid = None
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline and self.poll() is None:
+            children = json.loads(powershell(r"""
+$parent = [int]$env:PROOF_LAUNCHER_PID
+$children = @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$parent" |
+    Where-Object { $_.ExecutablePath -ieq $env:PROOF_COMPANION } |
+    ForEach-Object { $_.ProcessId })
+ConvertTo-Json -InputObject $children -Compress
+""", {"PROOF_LAUNCHER_PID": str(launcher.pid),
+      "PROOF_COMPANION": str(binary)}, timeout=10, executable="pwsh"))
+            require(len(children) <= 1, "Launcher spawned multiple ModSync companions")
+            if children:
+                self.pid = int(children[0])
+                return
+            time.sleep(0.25)
+        raise RuntimeError("Shipped launcher did not start the shipped ModSync companion")
+
+    def poll(self):
+        return self.launcher.poll()
+
+    def wait(self, timeout):
+        return self.launcher.wait(timeout=timeout)
+
+    def terminate(self):
+        end_launcher_tree(self.launcher)
+
+
+def end_launcher_tree(launcher):
+    subprocess.run(["taskkill.exe", "/PID", str(launcher.pid), "/T", "/F"],
+                   capture_output=True, check=True, timeout=12)
+
+
 def firewall(binary, name, remove=False):
     return powershell(r"""
 $names = @("$env:PROOF_RULE-in", "$env:PROOF_RULE-out")
@@ -301,6 +339,9 @@ def run(args, receipt):
             and binding["binarySha256"] == sha(args.binary)
             and Path(binding["binaryPath"]).resolve() == args.binary
             and binding["publication"] is False, "package receipt mismatch")
+    if args.launcher:
+        require(args.launcher == args.binary.with_name("modsync-gui.exe")
+                and binding["launcherSha256"] == sha(args.launcher), "launcher receipt mismatch")
     receipt["package"] = binding
     receipt["recorder"] = {"sha256": sha(args.ffmpeg), "path": str(args.ffmpeg)}
     private = args.output / "isolated"
@@ -352,13 +393,24 @@ foreach ($path in @($env:PROOF_SETTINGS, (Join-Path $env:PROOF_SETTINGS 'setting
         receipt["recording_started_before_launch"] = True
         with (args.output / "application.stdout.log").open("w") as stdout, \
              (args.output / "application.stderr.log").open("w") as stderr:
-            argv = [str(args.binary), "gui", "--settings-dir", str(settings), "--allow-multiple-instances"]
+            argv = ([str(args.launcher)] if args.launcher else [str(args.binary), "gui"])
+            argv += ["--settings-dir", str(settings), "--allow-multiple-instances"]
             if args.tray_transfer:
                 from windows_tray_transfer_probe import prepare_guide
                 fixture = prepare_guide(args.binary, private, env, settings)
                 argv += ["--input", str(fixture["guide"]), "--source-dir", str(fixture["archive"].parent)]
             receipt["argv"] = argv
-            process = subprocess.Popen(argv, cwd=private, env=env, stdout=stdout, stderr=stderr)
+            launched = subprocess.Popen(argv, cwd=private, env=env, stdout=stdout, stderr=stderr)
+            if args.launcher:
+                receipt["launcher_pid"] = launched.pid
+                try:
+                    process = LauncherProcess(launched, args.binary)
+                except Exception:
+                    if launched.poll() is None:
+                        end_launcher_tree(launched)
+                    raise
+            else:
+                process = launched
             receipt["app_pid"] = process.pid
             until = time.monotonic() + 35
             hwnd = None
@@ -453,6 +505,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app-source", type=Path, required=True)
     parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--launcher", type=Path)
     parser.add_argument("--package-receipt", type=Path, required=True)
     parser.add_argument("--proof-sha")
     parser.add_argument("--ffmpeg", type=Path)
@@ -462,6 +515,8 @@ def main():
     parser.add_argument("--tray-controls", action="store_true")
     args = parser.parse_args()
     args.app_source, args.binary = args.app_source.resolve(), args.binary.resolve()
+    if args.launcher:
+        args.launcher = args.launcher.resolve()
     require(args.output and args.ffmpeg and args.proof_sha, "proof requires output, ffmpeg, proof-sha")
     args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=True)
