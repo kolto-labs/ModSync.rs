@@ -74,14 +74,11 @@ def run(args, receipt):
             and Path(package["binaryPath"]).resolve() == binary and package["publication"] is False,
             "Package receipt mismatch")
     receipt["package"] = package
-    private = out / "protocol-home"
-    for name in ("home", "temp", "appdata", "localappdata"):
-        (private / name).mkdir(parents=True)
-    os.environ.update(HOME=str(private / "home"), USERPROFILE=str(private / "home"),
-                      APPDATA=str(private / "appdata"), LOCALAPPDATA=str(private / "localappdata"),
-                      TEMP=str(private / "temp"), TMP=str(private / "temp"),
-                      GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="true")
-    settings = private / "appdata" / "ModSync"
+    os.environ.update(GALLIUM_DRIVER="llvmpipe", LIBGL_ALWAYS_SOFTWARE="true")
+    appdata = Path(powershell("[Environment]::GetFolderPath('ApplicationData')"))
+    require(appdata.is_dir(), "Hosted user has no Windows roaming data folder")
+    settings = appdata / "ModSync"
+    require(not settings.exists(), "Hosted user already has ModSync settings")
     settings.mkdir()
     write(settings / "telemetry_config.json", {
         "enabled": False, "user_consented": False, "is_first_run": False,
@@ -131,14 +128,18 @@ def run(args, receipt):
         wait_for("native window close", lambda: not native.api("IsWindow", W.BOOL, W.HWND)(hwnd))
         receipt["native_close"] = True
     finally:
-        if recording:
-            receipt["recording"] = recording.stop()
-        if registered:
-            receipt["unregistered"] = register(binary, "unregister")
-            receipt["associations_after"] = register(binary, "status")
-            require(states(receipt["associations_after"]) == states(receipt["associations_before"]),
-                    "Protocol association state was not restored")
-        firewall(binary, rule, remove=True)
+        try:
+            if recording:
+                receipt["recording"] = recording.stop()
+        finally:
+            try:
+                if registered:
+                    receipt["unregistered"] = register(binary, "unregister")
+                    receipt["associations_after"] = register(binary, "status")
+                    require(states(receipt["associations_after"]) == states(receipt["associations_before"]),
+                            "Protocol association state was not restored")
+            finally:
+                firewall(binary, rule, remove=True)
     subprocess.run([str(args.ffmpeg), "-nostdin", "-loglevel", "error", "-xerror",
                     "-i", str(out / "desktop.mp4"), "-f", "null", "-"], check=True, timeout=90)
     receipt["recording"]["fully_decoded"] = True
