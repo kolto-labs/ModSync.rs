@@ -5,6 +5,7 @@ on:
     paths:
       - .github/workflows/windows-packaged-tray-proof.yml
       - tools/modsync-ci/windows_desktop_proof.py
+      - tools/modsync-ci/windows_tray_preflight.py
 permissions:
   contents: read
   actions: read

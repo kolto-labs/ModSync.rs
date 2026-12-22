@@ -147,7 +147,8 @@ def probe(receipt, output, expected_architecture):
                  W.DWORD, C.c_int, C.c_int, C.c_int, C.c_int, W.HWND,
                  handle, handle, W.LPVOID)
     destroy = api(user, "DestroyWindow", W.BOOL, W.HWND)
-    window = create(0, "STATIC", "ModSync desktop preflight (local input probe)",
+    # Keep the short-lived probe visible so a real click can activate it.
+    window = create(0x00000008, "STATIC", "ModSync desktop preflight (local input probe)",
                     0x10CF0000, 80, 80, 600, 220, None, None, None, None)
     require(window, "local input window creation failed")
     try:
@@ -170,7 +171,6 @@ def probe(receipt, output, expected_architecture):
         activate = api(user, "SetForegroundWindow", W.BOOL, W.HWND)
         receipt["input"] = {"set_foreground_result": bool(activate(window))}
         pump(0.5)
-        require(foreground() == window, "local probe did not obtain foreground")
 
         class Mouse(C.Structure):
             _fields_ = [("dx", W.LONG), ("dy", W.LONG), ("mouseData", W.DWORD),
@@ -182,13 +182,17 @@ def probe(receipt, output, expected_architecture):
             _fields_ = [("mouse", Mouse), ("keyboard", Keyboard)]
         class Input(C.Structure):
             _fields_ = [("type", W.DWORD), ("payload", Payload)]
-        require(C.sizeof(Input) == 40, "unexpected x64 INPUT ABI")
+        require(C.sizeof(Input) == 40, "unexpected 64-bit Windows INPUT ABI")
         send = api(user, "SendInput", W.UINT, W.UINT, C.POINTER(Input), C.c_int)
         rect = W.RECT()
         require(api(user, "GetWindowRect", W.BOOL, W.HWND, C.POINTER(W.RECT))(edit, C.byref(rect)),
                 "edit bounds unavailable")
-        require(api(user, "SetCursorPos", W.BOOL, C.c_int, C.c_int)(
-            (rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2), "cursor move failed")
+        point = W.POINT((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
+        hit = api(user, "WindowFromPoint", W.HWND, W.POINT)(point)
+        receipt["input"]["click_target_is_probe_edit"] = hit == edit
+        require(hit == edit, "probe edit is not visible at the click position")
+        require(api(user, "SetCursorPos", W.BOOL, C.c_int, C.c_int)(point.x, point.y),
+                "cursor move failed")
         clicks = (Input * 2)()
         clicks[0].payload.mouse.dwFlags = 0x02
         clicks[1].payload.mouse.dwFlags = 0x04
@@ -196,7 +200,8 @@ def probe(receipt, output, expected_architecture):
         receipt["input"]["mouse_events_inserted"] = count
         require(count == 2, "SendInput mouse insertion failed")
         pump(0.3)
-        require(api(user, "GetFocus", W.HWND)() == edit, "real click did not focus edit")
+        require(foreground() == window and api(user, "GetFocus", W.HWND)() == edit,
+                "real click did not activate the probe and focus its edit")
         receipt["input"]["mouse_focus_observed"] = True
         token = "modsync-native-" + receipt["source_sha"][:12]
         keys = (Input * (2 * len(token)))()
