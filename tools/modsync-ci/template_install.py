@@ -15,6 +15,8 @@ MODULE = "modules/study.mod"
 AREA = "atrium.are"
 AREA_COMMENT = "Sky Study patched area"
 ARCHIVE = "sky-study"
+COMPONENT_GUID = "9e6f7e1d-cb01-43b1-b140-7e2f60ea04c0"
+REVIEWED_SLOT = f".modsync-reviewed-{COMPONENT_GUID}-slot0"
 FIXTURE_MODULE = "modules/fixture_scope.mod"
 FIXTURE_BIF = "data/fixture_scope.bif"
 FIXTURE_TABLE = "fixture_strings.2da"
@@ -22,6 +24,7 @@ GLOBAL_CATALOG = "globalcat.2da"
 SPELL_TABLE = "spells.2da"
 SPELL_LABEL = "MS_FIXTURE_SPELL"
 FIXTURE_AUDIO = Path("streammusic/study_fixture_tone.mp3")
+FIXTURE_AUDIO_MEMBER = Path("music/replacement-tone.mp3")
 FIXTURE_GLOBAL = "MS_FIXTURE_READY"
 FIXTURE_SCRIPT = "fixture_hook.ncs"
 COMPILE_SOURCE = "fixture_compile.nss"
@@ -458,14 +461,20 @@ label={SPELL_LABEL}
     }
     audio_instructions = []
     if audio is not None:
-        audio_member = f"music/{FIXTURE_AUDIO.name}"
-        members[audio_member] = audio
-        audio_instructions.append({
-            "Action": "Copy",
-            "Source": [f"<<modDirectory>>/{ARCHIVE}/{audio_member}"],
-            "Destination": f"<<gameDirectory>>/{FIXTURE_AUDIO.parent.as_posix()}",
-            "Overwrite": True,
-        })
+        members[FIXTURE_AUDIO_MEMBER.as_posix()] = audio
+        audio_instructions = [
+            {
+                "Action": "ExtractTo",
+                "Source": [f"<<modDirectory>>/{archive.name}"],
+                "Destination": f"<<modDirectory>>/{REVIEWED_SLOT}",
+            },
+            {
+                "Action": "CopyFile",
+                "Source": [f"<<modDirectory>>/{REVIEWED_SLOT}/{FIXTURE_AUDIO_MEMBER.as_posix()}"],
+                "Destination": f"<<gameDirectory>>/{FIXTURE_AUDIO.as_posix()}",
+                "Overwrite": True,
+            },
+        ]
     # Fix ZIP timestamps and permissions so the same source produces the same archive.
     with zipfile.ZipFile(archive, "x") as bundle:
         for name, data in members.items():
@@ -480,7 +489,7 @@ label={SPELL_LABEL}
         {
             "thisMod": [
                 {
-                    "Guid": "9e6f7e1d-cb01-43b1-b140-7e2f60ea04c0",
+                    "Guid": COMPONENT_GUID,
                     "Name": "Sky Study fixture guide" if structured else "Sky Study camera and area",
                     "IsSelected": True,
                     "Instructions": [
@@ -726,6 +735,9 @@ def install(args: argparse.Namespace) -> None:
             raise ValueError(f"{action} left unexpected source state for {name}")
     fixture_files = verify_structured(args.kq, game, work, structured) if structured else {}
     if audio is not None:
+        extracted_audio = archive.parent / REVIEWED_SLOT / FIXTURE_AUDIO_MEMBER
+        if extracted_audio.read_bytes() != audio:
+            raise ValueError("expected ExtractTo and CopyFile to preserve the replacement in the owned slot")
         if (game / FIXTURE_AUDIO).read_bytes() != audio:
             raise ValueError("expected installed audio to match the original replacement byte for byte")
         fixture_files[FIXTURE_AUDIO.as_posix()] = hashlib.sha256(audio).hexdigest()
