@@ -52,6 +52,16 @@ def owns_command(binary, scheme):
     return command
 
 
+def set_owned_command(scheme, expected, replacement):
+    path = f"Software\\Classes\\{scheme}\\shell\\open\\command"
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0,
+                       winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+        current, kind = winreg.QueryValueEx(key, "")
+        require(kind == winreg.REG_SZ and current == expected,
+                f"Own test command changed unexpectedly for {scheme}")
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, replacement)
+
+
 def primary(native, binary):
     pids = json.loads(powershell(r"""
 $matches = @(Get-CimInstance Win32_Process -Filter "Name='modsync.exe'" |
@@ -94,6 +104,7 @@ def run(args, receipt):
     rule = "ModSync-protocol-proof-" + uuid.uuid4().hex
     recording = None
     registered = False
+    controls = {}
     try:
         receipt["firewall"] = json.loads(firewall(binary, rule))
         registered = True
@@ -104,7 +115,19 @@ def run(args, receipt):
         recording = Recording(args.ffmpeg.resolve(), out)
         require(recording.ready.wait(15), "Desktop capture did not start")
 
-        os.startfile("modsync://install?url=" + quote("https://cold-fixture.invalid/first.toml", safe=""))
+        cold_uri = "modsync://install?url=" + quote("https://cold-fixture.invalid/first.toml", safe="")
+        try:
+            os.startfile(cold_uri)
+        except PermissionError as error:
+            require(error.winerror == 5, str(error))
+            receipt["original_shell_error"] = str(error)
+            plain = f'"{binary}" gui --protocol "%1"'
+            for scheme, command in receipt["association_commands"].items():
+                require(command != plain, "Control would use the existing command")
+                set_owned_command(scheme, command, plain)
+                controls[scheme] = (plain, command)
+            receipt["control_command"] = plain
+            os.startfile(cold_uri)
         pid, hwnd = wait_for("primary ModSync window", lambda: primary(native, binary))
         control(hwnd, "open modsync build link")
         write(out / "cold-uia.json", tree(hwnd))
@@ -136,6 +159,8 @@ def run(args, receipt):
                 receipt["recording"] = recording.stop()
         finally:
             try:
+                for scheme, (current, original) in controls.items():
+                    set_owned_command(scheme, current, original)
                 if registered:
                     receipt["unregistered"] = register(binary, "unregister")
                     receipt["associations_after"] = register(binary, "status")
@@ -157,6 +182,6 @@ if __name__ == "__main__":
     receipt = {"status": "unverified", "proof_sha": args.proof_sha}
     try:
         run(args, receipt)
-        receipt["status"] = "verified"
+        receipt["status"] = "control_verified" if "control_command" in receipt else "verified"
     finally:
         write(args.output / "protocol-verification.json", receipt)
