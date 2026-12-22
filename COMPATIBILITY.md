@@ -5665,3 +5665,11 @@ OdyPatcher CLI. Commands, output excerpts and production-check results accompany
 the OdyPatcher integration review.
 
 Automation bridge shutdown interrupts idle reads and pending frame replies. TCP automation requires a session token from an exclusively created owner-only Windows descriptor; other non-Unix platforms fail closed. Protocol and activation admission wake the desktop immediately. The Python live Xvfb smoke checks Rust semantic snapshots and real egui scroll/click dispatch.
+
+### Checkpoint resume selection order
+
+`checkpoint resume` uses the selection flags from its own subcommand. When a
+guide component matches `--add-category` and is named in `--deselect`, the order
+of those flags determines the final selection, just as it does for `install`.
+The checkpoint store still verifies the committed prefix before replaying the
+rest of the guide.
