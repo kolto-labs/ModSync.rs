@@ -75,6 +75,8 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          layout_flags=(--structured-fixture)
+          if [[ "$GAME" == k1 ]]; then layout_flags+=(--exact-layout-case); fi
           for mode in cli gui; do
             features=()
             if [[ "$mode" == cli ]]; then features+=(--no-default-features); fi
@@ -90,7 +92,7 @@ jobs:
               fi
               if ! python3 tools/modsync-ci/template_install.py \
                 --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
-                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" --structured-fixture \
+                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" "${layout_flags[@]}" \
                 --game "$GAME" --mode "$mode" --patcher-engine "$patcher" \
                 --work-dir "$RUNNER_TEMP/template-install/$mode-$patcher" "${backend[@]}"; then
                 echo "::error::$GAME / $mode / $patcher failed"
