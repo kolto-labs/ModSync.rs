@@ -110,6 +110,13 @@ impl View {
             || !self.admissions.is_empty()
             || !self.waiting.is_empty()
     }
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    pub fn snapshot(&self) -> Option<peer_sharing::SharingSnapshot> {
+        self.owner
+            .as_ref()
+            .map(|owner| owner.snapshot())
+            .filter(|s| s.generation == self.generation)
+    }
     pub fn available(&self) -> bool {
         self.owner.is_some()
     }
