@@ -16,6 +16,23 @@ import template_install
 ROOT = Path(__file__).resolve().parents[2]
 
 class WorkflowGraph(unittest.TestCase):
+    def test_structured_fixture_preserves_stock_directory_spelling(self):
+        layout = {"files": ["Modules/001EBO.rim", "StreamMusic/example.mp3"]}
+        template_install.overlay_fixture(layout, "k2")
+        self.assertIn("StreamMusic/study_fixture_tone.mp3", layout["files"])
+        self.assertIn("Modules/fixture_scope.mod", layout["files"])
+        for key in ("capsule_members", "capsule_area_rooms", "capsule_git_instances", "capsule_dialogues"):
+            self.assertIn("Modules/fixture_scope.mod", layout[key])
+
+    def test_runtime_fixture_path_rejects_case_aliases(self):
+        manifest = {"Modules/study.mod": "0" * 64}
+        self.assertEqual(
+            template_install.generated_fixture_path("modules/study.mod", manifest), "Modules/study.mod",
+        )
+        manifest["modules/study.mod"] = "1" * 64
+        with self.assertRaisesRegex(ValueError, "expected exactly one generated fixture path"):
+            template_install.generated_fixture_path("modules/study.mod", manifest)
+
     def test_template_exact_path_case_rejects_recased_data_and_allows_absent_native_binaries(self):
         layout = {"files": ["TexturePacks/example.erf", "swkotor.exe"]}
         kq, game = Path("kq"), Path("game")
