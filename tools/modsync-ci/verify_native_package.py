@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import shutil
 import subprocess
@@ -40,6 +41,11 @@ def extract_zip(archive, output):
                     f"Unsafe package member {entry.filename!r}")
             require(entry.external_attr >> 28 != 0xA, f"Symlink in package: {entry.filename}")
         source.extractall(output)
+        if os.name == "posix":
+            for entry in source.infolist():
+                if entry.create_system == 3 and not entry.is_dir():
+                    mode = (entry.external_attr >> 16) & 0o777
+                    (output / entry.filename).chmod(mode)
 
 
 def main():

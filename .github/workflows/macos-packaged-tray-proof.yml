@@ -169,7 +169,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: modsync-macos-package-${{ env.APP_HEAD }}-${{ matrix.target }}
+          name: modsync-macos-package-${{ env.APP_HEAD }}-${{ matrix.target }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/mac-menu-proof
           if-no-files-found: ignore
           retention-days: 7
