@@ -58,6 +58,44 @@ class WorkflowGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Projected archive directories are missing.*lips/empty.mod"):
                 template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
 
+    def test_template_inventory_requires_exact_resource_cardinalities(self):
+        layout = {
+            "files": [],
+            "resource_cardinalities": {
+                "modules/study.mod/module.ifo": {
+                    "gff_lists": {"/Root/FileList": 3},
+                    "gff_fields": {"/Root/FileN": {"type": "Int", "value": 3}},
+                },
+            },
+        }
+        manifest = {}
+        exported = mock.Mock(returncode=0)
+        exported.stdout = json.dumps({
+            "capsule_members": {},
+            "bif_members": {},
+            "resource_cardinalities": layout["resource_cardinalities"],
+        }).encode()
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            digest = template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            exported.stdout = json.dumps({
+                "capsule_members": {},
+                "bif_members": {},
+                "resource_cardinalities": {},
+            }).encode()
+            with self.assertRaisesRegex(ValueError, "resource cardinalities differ.*Missing"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+
+    def test_template_inventory_rejects_missing_resource_cardinality_export(self):
+        layout = {"files": [], "resource_cardinalities": {"module.ifo": {"gff_lists": {}}}}
+        exported = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"capsule_members": {}, "bif_members": {}}).encode(),
+        )
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            with self.assertRaisesRegex(ValueError, "did not export projected resource cardinalities"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {})
+
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
         self.assertEqual(files, {"template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})

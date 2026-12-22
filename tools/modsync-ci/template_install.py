@@ -464,11 +464,34 @@ def verify_projected_inventory(
     if observed != expected:
         raise ValueError(f"Projected archive inventory differs. "
                          f"Missing: {sorted(expected - observed)[:5]}; extra: {sorted(observed - expected)[:5]}")
+    expected_cardinalities = layout.get("resource_cardinalities")
+    if expected_cardinalities is not None:
+        if not isinstance(expected_cardinalities, dict):
+            raise ValueError("Projected resource cardinalities must be an object")
+        observed_cardinalities = inventory.get("resource_cardinalities")
+        if not isinstance(observed_cardinalities, dict):
+            raise ValueError("kq did not export projected resource cardinalities")
+        expected_paths = set(expected_cardinalities)
+        observed_paths = set(observed_cardinalities)
+        missing_paths = sorted(expected_paths - observed_paths)
+        extra_paths = sorted(observed_paths - expected_paths)
+        changed_paths = sorted(
+            path for path in expected_paths & observed_paths
+            if observed_cardinalities[path] != expected_cardinalities[path]
+        )
+        if missing_paths or extra_paths or changed_paths:
+            raise ValueError(
+                "Projected resource cardinalities differ. "
+                f"Missing: {missing_paths[:5]}; extra: {extra_paths[:5]}; "
+                f"changed: {changed_paths[:5]}"
+            )
     evidence = {
         "archive_directories": sorted(projected_archives),
         "archive_members": sorted(observed),
         "missing_retail_binaries": sorted(missing_files),
     }
+    if expected_cardinalities is not None:
+        evidence["resource_cardinalities"] = expected_cardinalities
     if exact_path_case:
         evidence["exact_projected_paths"] = sorted(path for path in layout["files"] if path in manifest)
     return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
