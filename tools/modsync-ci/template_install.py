@@ -168,12 +168,21 @@ def overlay_fixture(layout: dict, game: str) -> None:
         if existing.keys() & records.keys():
             raise ValueError(f"filename layout contains a conflicting {key} fixture")
         existing.update(records)
-    talk_table = {
+    caption = {"strref": 42, "text": "An original fixture caption."}
+    talk_table = layout.setdefault("dialog_tlk", {
         "entry_count": {"k1": 49265, "k2": 136487}[game],
-        "entries": [{"strref": 42, "text": "An original fixture caption."}],
-    }
-    if layout.setdefault("dialog_tlk", talk_table) != talk_table:
-        raise ValueError("projected talk table conflicts with the fixture guide")
+    })
+    count = talk_table.get("entry_count") if isinstance(talk_table, dict) else None
+    if type(count) is not int or count <= caption["strref"]:
+        raise ValueError("projected talk table must include the fixture caption's StrRef")
+    entries = talk_table.setdefault("entries", [])
+    if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+        raise ValueError("projected talk table entries must be a list of objects")
+    existing = [entry for entry in entries if entry.get("strref") == caption["strref"]]
+    if not existing:
+        entries.append(caption)
+    elif existing != [caption]:
+        raise ValueError("projected talk table conflicts with the fixture caption")
 
 
 def append_tlk(baseline: bytes, text: bytes) -> tuple[int, bytes]:
@@ -242,14 +251,22 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: di
         raise ValueError("expected the original fixture caption in the generated BIF")
     rows = table["content"]
     rows[1]["strref"] = str(first_new_index)
+    listed_files = {path.casefold() for path in layout["files"]}
+
+    def projected_table_source(name: str, table: dict, archive_matches: bool) -> bool:
+        path = "override/" + name
+        if path in listed_files:
+            return table["source"] == "override" and table["path"].casefold() == path
+        return archive_matches
+
     catalog_command = [kq, "--no-cache", "--install", game, "cat", GLOBAL_CATALOG]
     catalog = json.loads(subprocess.check_output(catalog_command, text=True))
     globals_before = catalog["content"]
-    if (catalog["source"] not in {"chitin", "rims"}
+    if (not projected_table_source(GLOBAL_CATALOG, catalog, catalog["source"] in {"chitin", "rims"})
             or not globals_before
             or [row["_row"] for row in globals_before] != layout["bif_table_shapes"][GLOBAL_CATALOG]["row_labels"]
             or globals_before[0]["name"] != "STUDY_GATE"):
-        raise ValueError("expected the projected global catalog with the original Study variable in a game archive")
+        raise ValueError("expected the projected global catalog and Study variable from the declared source")
     globals_after = [
         *globals_before,
         {"_row": str(len(globals_before)), "name": FIXTURE_GLOBAL, "type": "Boolean"},
@@ -261,13 +278,14 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: di
     labels = spell_shape["row_labels"]
     columns = set(spell_shape["columns"]) | {"_row"}
     k1 = layout["game"] == "k1"
-    if ((k1 and spells["path"] != "rims/global.rim/" + SPELL_TABLE)
-            or (not k1 and spells["source"] != "chitin")
+    archived_spells = (spells["path"] == "rims/global.rim/" + SPELL_TABLE
+                       if k1 else spells["source"] == "chitin")
+    if (not projected_table_source(SPELL_TABLE, spells, archived_spells)
             or not spell_rows or [row["_row"] for row in spell_rows] != labels
             or any(row.keys() != columns for row in spell_rows)
             or not labels[-1].isascii() or not labels[-1].isdecimal()
             or spell_rows[-1]["label"] == SPELL_LABEL):
-        raise ValueError("expected the complete projected spell table in the native game archive")
+        raise ValueError("expected the complete projected spell table from the declared source")
     spells_after = [*spell_rows[:-1], dict(spell_rows[-1], label=SPELL_LABEL)]
     header = [kq, "--no-cache", "--install", game, "cat", "nwscript.nss"]
     if json.loads(subprocess.check_output(header, text=True))["source"] != "chitin":
