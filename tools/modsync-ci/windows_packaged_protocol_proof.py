@@ -6,6 +6,7 @@ import ctypes as C
 from ctypes import wintypes as W
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -44,8 +45,10 @@ def owns_command(binary, scheme):
     path = f"Software\\Classes\\{scheme}\\shell\\open\\command"
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
         command, kind = winreg.QueryValueEx(key, "")
-    require(kind == winreg.REG_SZ and command == f'"{binary}" gui --protocol "%1"',
-            f"Unexpected registered command for {scheme}")
+    match = re.fullmatch(r'"([^"]+)" gui --protocol "%1"', command)
+    require(kind == winreg.REG_SZ and match is not None
+            and Path(match[1]).samefile(binary),
+            f"Unexpected registered command for {scheme}: {command!r}")
     return command
 
 
