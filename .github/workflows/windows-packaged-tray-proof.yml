@@ -3,7 +3,7 @@ on:
   push:
     branches: [codex/modsync-packaged-windows-x86]
     paths:
-      - .github/workflows/windows-desktop-proof.yml
+      - .github/workflows/windows-packaged-tray-proof.yml
       - tools/modsync-ci/windows_desktop_proof.py
 permissions:
   contents: read
