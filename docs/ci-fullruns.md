@@ -36,8 +36,9 @@ interface from a generated BIF and verifies its NCS action and argument.
 The guide appends text to the talk table and uses that
 string reference in a 2DA read from a generated BIF. It also supplies
 the indexed global catalog to each patcher and checks that the new
-variable lands after every projected row. The comparison
-requires every other file and module member to stay unchanged.
+variable lands after every projected row. A separate edit uses the last
+projected `spells.2da` row from K1's global RIM or K2's KEY/BIF index.
+The comparison requires every other file and module member to stay unchanged.
 
 The fixture uses authored names and values for these patch targets.
 Retail guides can depend on specific stock behavior or executable bytes.
