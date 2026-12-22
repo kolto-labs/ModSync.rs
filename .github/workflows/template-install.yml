@@ -37,7 +37,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: 3dc830de7346ae3d51d4b71ddac3edfbb4790e53
+      KQ_REV: 9b9cff787ffb618bdc765d5c92c961ecb1568590
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
