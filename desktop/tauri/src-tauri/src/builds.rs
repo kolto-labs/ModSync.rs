@@ -353,12 +353,8 @@ pub fn load(app: &AppHandle, key: &str, r: &Request) -> Reply {
     }
     let (path, from_cache) =
         fetch(&st, &build, refresh).map_err(|e| fail(502, format!("{e:#}")))?;
-    let mut guide = if build.custom {
-        Guide::load_for_install_preserving_selection(&path)
-    } else {
-        crate::overlays::load(app, &path, key)
-    }
-    .map_err(|e| fail(422, format!("{e:#}")))?;
+    let mut guide = Guide::load_for_install_preserving_selection(&path)
+        .map_err(|e| fail(422, format!("{e:#}")))?;
     crate::drafts::apply_saved(app, key, &mut guide);
     let installed: BTreeSet<String> = target_profile(&st, &build.game)
         .ok()
