@@ -40,16 +40,22 @@ jobs:
           name: modsync-${{ env.APP_HEAD }}-${{ env.PACKAGE_TARGET }}-${{ env.PACKAGE_ATTEMPT }}
           path: _release_lane
       - name: Prepare the Intel screen recorder
-        timeout-minutes: 9
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          if ! command -v ffmpeg; then
-            brew install --force-bottle ffmpeg
-          fi
-          ffmpeg -version
+          # FFmpeg's download page links this macOS build. The ZIP checksum
+          # was recorded after verifying the distributor's detached signature.
+          recorder="$RUNNER_TEMP/screen-recorder"
+          mkdir "$recorder"
+          curl --proto '=https' --fail --silent --show-error --location --max-time 120 \
+            https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o "$recorder/ffmpeg.zip"
+          printf '%s  %s\n' '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a' "$recorder/ffmpeg.zip" | shasum -a 256 -c -
+          unzip -p "$recorder/ffmpeg.zip" ffmpeg > "$recorder/ffmpeg"
+          chmod 0755 "$recorder/ffmpeg"
+          lipo -verify_arch x86_64 "$recorder/ffmpeg"
+          "$recorder/ffmpeg" -version
+          "$recorder/ffmpeg" -hide_banner -devices | grep avfoundation
+          echo "$recorder" >> "$GITHUB_PATH"
       - name: Replay the shipped ModSync.app with native input
         timeout-minutes: 20
         run: |
