@@ -12,8 +12,8 @@ concurrency:
   group: recorded-windows-desktop-${{ github.ref }}
   cancel-in-progress: false
 env:
-  APP_SHA: 63b74a683daf244d18be410a928c87d5453450ca
-  PACKAGE_RUN: '50969773605'
+  APP_SHA: 72e782a30ae59560f18d0354ae9a93e1384e3d10
+  PACKAGE_RUN: '50981203973'
   PACKAGE_ATTEMPT: '1'
   PACKAGE_TARGET: i686-pc-windows-msvc
 jobs:
