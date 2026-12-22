@@ -1,0 +1,175 @@
+name: Native macOS packaged tray proof
+on:
+  push:
+    branches: [codex/modsync-packaged-tray-proof]
+    paths:
+      - .github/workflows/macos-packaged-tray-proof.yml
+      - tools/modsync-ci/macos_sharing_menu_proof.swift
+permissions:
+  contents: read
+  actions: read
+jobs:
+  desktop:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+    timeout-minutes: 60
+    env:
+      APP_HEAD: c6f1e1268c0d7fc3e2cccb3c8f16b10eff8b3d6a
+      PACKAGE_RUN: '50946785924'
+      PACKAGE_ATTEMPT: '1'
+      PACKAGE_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.APP_HEAD }}
+          path: app
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ env.PACKAGE_RUN }}
+          name: modsync-${{ env.APP_HEAD }}-${{ env.PACKAGE_TARGET }}-${{ env.PACKAGE_ATTEMPT }}
+          path: _release_lane
+      - name: Replay the shipped ModSync.app with native input
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$GITHUB_WORKFLOW_SHA"
+          test "$(git -C app rev-parse HEAD)" = "$APP_HEAD"
+          proof="$RUNNER_TEMP/mac-menu-proof"
+          mkdir -p "$proof/settings"
+          python3 tools/modsync-ci/verify_native_package.py --artifact _release_lane --source app --output "$RUNNER_TEMP/extracted" --receipt "$proof/package.json" --commit "$APP_HEAD" --target "$PACKAGE_TARGET" --run "$PACKAGE_RUN" --attempt "$PACKAGE_ATTEMPT"
+          binary="$RUNNER_TEMP/extracted/ModSync.app/Contents/MacOS/modsync"
+          test -x "$binary"
+          cat > "$proof/local-only.sb" <<'PROFILE'
+          (version 1)
+          (allow default)
+          (deny network-outbound)
+          (allow network-outbound (remote ip "localhost:*"))
+          PROFILE
+          printf '%s\n' "$APP_HEAD" > "$proof/app-source.txt"
+          printf '%s\n' "$GITHUB_SHA" > "$proof/probe-source.txt"
+          shasum -a 256 "$binary" > "$proof/modsync.sha256"
+          printf '{"peerSharing":true,"peerKeepSharing":true,"peerCloseToTray":true,"peerCloseToTaskbar":true,"peerMode":"fallback","peerUploadWhileDownloading":false,"peerProxies":[],"peerProxyListUrl":null,"peerTrackerListUrl":[],"peerTrackers":["http://127.0.0.1:1/announce"],"peerExtraPeers":["127.0.0.1:1"]}\n' > "$proof/settings/settings.json"
+          printf '{"enabled":false,"user_consented":false,"anonymous_user_id":"1e83bcb5-2be2-4517-af50-ebd8006c4fec","session_id":"b43f0a34-06e5-4640-b9d4-017745f036be","is_first_run":false}\n' > "$proof/settings/telemetry_config.json"
+          PYTHONPATH=app/tools/modsync-ci python3 - "$proof" "$binary" <<'PY'
+          import json
+          from pathlib import Path
+          import subprocess
+          import sys
+          from shared_source_gate import SHARED_URL, make_zip, write_guide
+
+          proof, binary = map(Path, sys.argv[1:])
+          workspace = proof / 'workspace'
+          workspace.mkdir()
+          archive = workspace / 'tray-proof.zip'
+          expected = make_zip(archive, b'Original ModSync tray qualification fixture\n' * 4096)
+          derived = subprocess.run(['/usr/bin/sandbox-exec', '-f', str(proof / 'local-only.sb'),
+                                    str(binary), 'torrent-derive', '--archive', str(archive),
+                                    '--url', SHARED_URL, '--settings-dir', str(proof / 'settings')],
+                                   check=True, capture_output=True, text=True, timeout=30)
+          result = json.loads(derived.stdout)
+          if result['sha256'] != expected:
+              raise RuntimeError('Native CLI derived a different archive hash')
+          guide = proof / 'tray-guide.toml'
+          write_guide(guide, '22222222-2222-4222-8222-222222222222', 'Tray proof',
+                      'ExtractTo', SHARED_URL, archive.name)
+          table = f'[Components.ResourceRegistry."{SHARED_URL}"]\n'
+          files = f'[Components.ResourceRegistry."{SHARED_URL}".Files]'
+          metadata = ''.join(f'{key} = {json.dumps(result[field])}\n'
+                             for key, field in (('ContentHashSHA256', 'sha256'),
+                                                ('Magnet', 'magnet'), ('TorrentInfo', 'torrent_info')))
+          original = guide.read_text(encoding='utf-8')
+          if original.count(files) != 1:
+              raise RuntimeError('Fixture guide source table missing')
+          guide.write_text(original.replace(files, table + metadata + '\n' + files), encoding='utf-8')
+          (proof / 'fixture.json').write_text(json.dumps({'sha256': expected,
+                                                          'info_hash': result['info_hash']}) + '\n')
+          PY
+          swiftc tools/modsync-ci/macos_sharing_menu_proof.swift -o "$RUNNER_TEMP/modsync-input"
+          command -v ffmpeg || brew install ffmpeg
+          ffmpeg -f avfoundation -list_devices true -i '' >"$proof/capture-devices.txt" 2>&1 || true
+          screen=$(sed -nE 's/.*\[([0-9]+)\] Capture screen 0$/\1/p' "$proof/capture-devices.txt" | head -1)
+          test -n "$screen"
+          ffmpeg -nostdin -loglevel error -y -progress "$proof/capture-progress.txt" \
+            -f avfoundation -capture_cursor 1 -framerate 12 -i "$screen:none" \
+            -c:v libx264 -pix_fmt yuv420p -preset ultrafast "$proof/desktop.mkv" >"$proof/recorder.log" 2>&1 &
+          capture=$!
+          finish_capture() {
+            kill -INT "$capture" 2>/dev/null || true
+            for _ in {1..50}; do
+              kill -0 "$capture" 2>/dev/null || break
+              sleep 0.2
+            done
+            if kill -0 "$capture" 2>/dev/null; then
+              echo 'Recorder did not finish after SIGINT' >> "$proof/recorder.log"
+              kill -KILL "$capture" 2>/dev/null || true
+            fi
+            wait "$capture" || true
+          }
+          trap finish_capture EXIT
+          for _ in {1..50}; do
+            if grep -q '^progress=continue$' "$proof/capture-progress.txt" 2>/dev/null; then break; fi
+            kill -0 "$capture"
+            sleep 0.2
+          done
+          grep -q '^progress=continue$' "$proof/capture-progress.txt"
+          MODSYNC_ALLOW_LOOPBACK_P2P=1 MODSYNC_P2P_TRANSPORT=direct \
+            /usr/bin/sandbox-exec -f "$proof/local-only.sb" "$binary" \
+            gui --settings-dir "$proof/settings" --allow-multiple-instances \
+            --input "$proof/tray-guide.toml" --source-dir "$proof/workspace" \
+            >"$proof/app.stdout.log" 2>"$proof/app.stderr.log" &
+          app_pid=$!
+          printf '%s\n' "$app_pid" > "$proof/app-pid.txt"
+          result=0
+          python3 - "$RUNNER_TEMP/modsync-input" "$app_pid" 2>&1 <<'PY' | tee "$proof/actions.log" || result=$?
+          import subprocess
+          import sys
+
+          try:
+              result = subprocess.run([sys.argv[1], "--active", sys.argv[2]], timeout=420)
+          except subprocess.TimeoutExpired:
+              print("Native input exceeded 420 seconds", file=sys.stderr)
+              sys.exit(124)
+          sys.exit(result.returncode)
+          PY
+          if [ "$result" -eq 0 ]; then
+            for _ in {1..50}; do
+              kill -0 "$app_pid" 2>/dev/null || break
+              sleep 0.2
+            done
+            if kill -0 "$app_pid" 2>/dev/null; then
+              echo 'Native Quit left the launched process running' | tee -a "$proof/actions.log"
+              result=1
+            else
+              wait "$app_pid" || result=$?
+            fi
+          fi
+          shasum -a 256 "$proof/workspace/tray-proof.zip" > "$proof/fixture-after.sha256"
+          test "$(cut -d ' ' -f 1 "$proof/fixture-after.sha256")" = "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sha256"])' "$proof/fixture.json")"
+          finish_capture
+          trap - EXIT
+          if [ "$result" -ne 0 ]; then kill -TERM "$app_pid" 2>/dev/null || true; fi
+          ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -f null -
+          ffmpeg -nostdin -v error -i "$proof/desktop.mkv" -c copy -movflags +faststart "$proof/desktop.mp4"
+          shasum -a 256 "$proof/desktop.mp4" > "$proof/desktop.sha256"
+          exit "$result"
+      - name: Retain diagnostics and complete recordings
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: modsync-macos-package-${{ env.APP_HEAD }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/mac-menu-proof
+          if-no-files-found: ignore
+          retention-days: 7
