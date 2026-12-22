@@ -41,6 +41,21 @@ NOTICES = (
     ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
     ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
 )
+CLEANUP_DIRECTORY = "override/modsync-fixture-cleanup"
+CLEANUP_INPUTS = {
+    "rename-source.txt": b"Original fixture rename notice.\n",
+    "delete-source.txt": b"Original fixture delete notice.\n",
+    "pair.tga": b"Fixture TGA sentinel.\n",
+    "pair.tpc": b"Fixture duplicate TPC sentinel.\n",
+    "standalone.tpc": b"Fixture unpaired TPC sentinel.\n",
+    "nested/pair.tpc": b"Fixture nested TPC sentinel.\n",
+}
+CLEANUP_OUTPUTS = {
+    "renamed.txt": "rename-source.txt",
+    "pair.tga": "pair.tga",
+    "standalone.tpc": "standalone.tpc",
+    "nested/pair.tpc": "nested/pair.tpc",
+}
 CHANGES = rf"""[Settings]
 FileExists=1
 InstallerMode=1
@@ -499,6 +514,34 @@ label={SPELL_LABEL}
         **{"notices/" + name: data for _, name, data in NOTICES},
         **({"tslpatchdata/" + name: data for name, data in structured.members.items()} if structured else {}),
     }
+    cleanup_directory = f"<<gameDirectory>>/{CLEANUP_DIRECTORY}"
+    cleanup_instructions = []
+    if structured:
+        for name, data in CLEANUP_INPUTS.items():
+            member = f"cleanup/{name}"
+            members[member] = data
+            cleanup_instructions.append({
+                "Action": "CopyFile",
+                "Source": [f"<<modDirectory>>/{ARCHIVE}/{member}"],
+                "Destination": f"{cleanup_directory}/{name}",
+            })
+        cleanup_instructions.extend([
+            {
+                "Action": "Rename",
+                "Source": [f"{cleanup_directory}/rename-source.txt"],
+                "Destination": "renamed.txt",
+            },
+            {
+                "Action": "Delete",
+                "Source": [f"{cleanup_directory}/delete-source.txt"],
+                "Overwrite": True,
+            },
+            {
+                "Action": "DelDuplicate",
+                "Destination": cleanup_directory,
+                "Arguments": ".tpc",
+            },
+        ])
     audio_instructions = []
     if audio is not None:
         members[FIXTURE_AUDIO_MEMBER.as_posix()] = audio
@@ -546,6 +589,7 @@ label={SPELL_LABEL}
                             for action, name, _ in NOTICES
                         ),
                         *audio_instructions,
+                        *cleanup_instructions,
                         {
                             "Action": "Patcher",
                             "Source": ["<<modDirectory>>/" + ARCHIVE],
@@ -732,6 +776,8 @@ def install(args: argparse.Namespace) -> None:
     audio = None
     audio_path = FIXTURE_AUDIO.as_posix()
     if structured is not None:
+        if any(path.casefold().startswith(CLEANUP_DIRECTORY + "/") for path in manifest):
+            raise ValueError("generated files collide with the fixture cleanup directory")
         audio_path = generated_fixture_path(audio_path, manifest)
         audio = (Path(__file__).parent / "fixtures" / "ci" / "original-replacement-tone.mp3").read_bytes()
         original_audio = (game / audio_path).read_bytes()
@@ -802,6 +848,10 @@ def install(args: argparse.Namespace) -> None:
         study_module: digest(module),
         **fixture_files,
         **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
+        **({
+            f"{CLEANUP_DIRECTORY}/{name}": hashlib.sha256(CLEANUP_INPUTS[source]).hexdigest()
+            for name, source in CLEANUP_OUTPUTS.items()
+        } if structured else {}),
     }
     if installed != expected_files:
         raise ValueError("unexpected game tree changes outside the declared fixture targets")
