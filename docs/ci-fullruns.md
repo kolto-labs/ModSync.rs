@@ -34,8 +34,11 @@ original data so the same guide can edit specific indices and replace
 an NCS member. It also compiles an original NSS source using the script
 interface from a generated BIF and verifies its NCS action and argument.
 The guide appends text to the talk table and uses that
-string reference in a 2DA read from a generated BIF. The comparison
-requires every other file and module member to stay unchanged.
+string reference in a 2DA read from a generated BIF. It also supplies
+the indexed global catalog to each patcher and checks that the new
+variable lands after every projected row. A separate edit uses the last
+projected `spells.2da` row from K1's global RIM or K2's KEY/BIF index.
+The comparison requires every other file and module member to stay unchanged.
 
 The fixture uses authored names and values for these patch targets.
 Retail guides can depend on specific stock behavior or executable bytes.
@@ -43,7 +46,7 @@ The retail qualification workflow verifies those inputs separately.
 
 ## Run original templates from fullrun
 
-Open **Qualify retail guide installs** (`fullrun.yml`) and choose
+Open **Run guide installation qualification** (`fullrun.yml`) and choose
 `operation=template` with `game=both`, `k1`, or `k2`. This runs the same
 template comparison as the PR check. It installs the pinned `kq-cli` through
 Cargo with `--locked`, generates each selected game root on a GitHub-hosted
@@ -53,7 +56,7 @@ guide revision, and application mode inputs apply to `full` and `install`.
 
 ## Retail guides
 
-Dispatch **Qualify retail guide installs** (`fullrun.yml`) on a reviewed engine
+Dispatch **Run guide installation qualification** (`fullrun.yml`) on a reviewed engine
 revision. Both dispatch operations, `full` and `install`, acquire inputs,
 build the chosen applications, install, and compare. The default covers both
 games and both application routes. Choose `install_profile=exhaustive`
