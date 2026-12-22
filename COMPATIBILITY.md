@@ -23,7 +23,11 @@ and checks every untouched resource and game file. The comparison
 requires matching trees across app and patcher routes after removing MOD
 build dates. Receipts retain the original file hashes, projected inventory
 hash, generator binary hash, and comparison hashes. The template uses
-original assets and requires no game-store account.
+original assets and requires no game-store account. For larger projected
+layouts, the fixture checks the loose global catalog or spell table
+when the layout explicitly lists that Override path. Otherwise it
+uses the edition's existing archive source. The fixture also keeps the
+projected talk-table length and uses its original caption at StrRef 42.
 
 The manually dispatched `full` and `install` operations in `fullrun.yml`
 qualify the pinned retail guides, including their exact-executable
