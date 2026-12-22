@@ -18,6 +18,8 @@ ARCHIVE = "sky-study"
 FIXTURE_MODULE = "modules/fixture_scope.mod"
 FIXTURE_BIF = "data/fixture_scope.bif"
 FIXTURE_TABLE = "fixture_strings.2da"
+GLOBAL_CATALOG = "globalcat.2da"
+FIXTURE_GLOBAL = "MS_FIXTURE_READY"
 FIXTURE_SCRIPT = "fixture_hook.ncs"
 COMPILE_SOURCE = "fixture_compile.nss"
 COMPILED_SCRIPT = "fixture_compile.ncs"
@@ -68,7 +70,7 @@ Comments={AREA_COMMENT}
 STRUCTURED_SECTIONS = {
     "tlk": "StrRef7=0\n",
     "install": r"Install_folder0=modules\fixture_scope.mod" + "\n",
-    "tables": f"Table1={FIXTURE_TABLE}\n",
+    "tables": f"Table1={FIXTURE_TABLE}\nTable2={GLOBAL_CATALOG}\n",
     "compile": f"File0={COMPILE_SOURCE}\n",
     "gff": f"File1={FIXTURE_ARE}\nFile2={FIXTURE_GIT}\nFile3={FIXTURE_DLG}\n",
     "sections": rf"""[Install_folder0]
@@ -81,6 +83,14 @@ ChangeRow0=fixture_caption
 [fixture_caption]
 LabelIndex=fixture_caption
 strref=StrRef7
+
+[{GLOBAL_CATALOG}]
+AddRow0=fixture_global
+
+[fixture_global]
+ExclusiveColumn=name
+name={FIXTURE_GLOBAL}
+type=Boolean
 
 [{FIXTURE_ARE}]
 !Destination=modules\fixture_scope.mod
@@ -106,6 +116,7 @@ class StructuredPatch:
     module_before: dict[str, str]
     documents: dict[str, dict]
     table: list[dict]
+    global_catalog: list[dict]
     tlk: bytes
 
 
@@ -199,7 +210,7 @@ def set_field(fields: list[dict], name: str, kind: str, old, new) -> None:
     target["value"] = new
 
 
-def prepare_structured(kq: Path, work: Path, game: Path, study: Path) -> StructuredPatch:
+def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: dict) -> StructuredPatch:
     module = work / "before-fixture-module"
     unpack_module(kq, game / FIXTURE_MODULE, module)
     before = game_manifest(module)
@@ -226,6 +237,18 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path) -> Structu
         raise ValueError("expected the original fixture caption in the generated BIF")
     rows = table["content"]
     rows[1]["strref"] = str(first_new_index)
+    catalog_command = [kq, "--no-cache", "--install", game, "cat", GLOBAL_CATALOG]
+    catalog = json.loads(subprocess.check_output(catalog_command, text=True))
+    globals_before = catalog["content"]
+    if (catalog["source"] not in {"chitin", "rims"}
+            or not globals_before
+            or [row["_row"] for row in globals_before] != layout["bif_table_shapes"][GLOBAL_CATALOG]["row_labels"]
+            or globals_before[0]["name"] != "STUDY_GATE"):
+        raise ValueError("expected the projected global catalog with the original Study variable in a game archive")
+    globals_after = [
+        *globals_before,
+        {"_row": str(len(globals_before)), "name": FIXTURE_GLOBAL, "type": "Boolean"},
+    ]
     header = [kq, "--no-cache", "--install", game, "cat", "nwscript.nss"]
     if json.loads(subprocess.check_output(header, text=True))["source"] != "chitin":
         raise ValueError("expected the original script interface in the generated BIF")
@@ -237,10 +260,12 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path) -> Structu
             "nwscript.nss": subprocess.check_output([*header, "--raw"]),
             COMPILE_SOURCE: f'void main() {{ PrintString("{COMPILED_TEXT}"); }}\n'.encode("ascii"),
             FIXTURE_TABLE: subprocess.check_output([*get_table, "--raw"]),
+            GLOBAL_CATALOG: subprocess.check_output([*catalog_command, "--raw"]),
         },
         module_before=before,
         documents={FIXTURE_ARE: are, FIXTURE_GIT: git, FIXTURE_DLG: dlg},
         table=rows,
+        global_catalog=globals_after,
         tlk=expected_tlk,
     )
 
@@ -268,6 +293,12 @@ def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) 
     table_path = "override/" + FIXTURE_TABLE
     if table["path"] != table_path or table["content"] != patch.table:
         raise ValueError("fixture table did not receive the appended string reference")
+    catalog = json.loads(subprocess.check_output(
+        [kq, "--no-cache", "--install", game, "cat", GLOBAL_CATALOG], text=True
+    ))
+    catalog_path = "override/" + GLOBAL_CATALOG
+    if catalog["path"] != catalog_path or catalog["content"] != patch.global_catalog:
+        raise ValueError("expected one new global after the unchanged projected catalog rows")
     compiled = json.loads(subprocess.check_output(
         [kq, "--no-cache", "--install", game, "cat", "--disasm", COMPILED_SCRIPT], text=True
     ))
@@ -283,6 +314,7 @@ def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) 
     return {
         FIXTURE_MODULE: digest(path),
         table_path: digest(game / table_path),
+        catalog_path: digest(game / catalog_path),
         "dialog.tlk": digest(tlk),
         compiled_path: digest(game / compiled_path),
     }
@@ -566,7 +598,10 @@ def install(args: argparse.Namespace) -> None:
     if comments != [{"label": "Comments", "type": "ExoString", "value": ""}]:
         raise ValueError("expected an empty Comments field in the original area")
     comments[0]["value"] = AREA_COMMENT
-    structured = prepare_structured(args.kq, work, game, before_module) if args.structured_fixture else None
+    structured = (
+        prepare_structured(args.kq, work, game, before_module, structured_layout)
+        if structured_layout is not None else None
+    )
     guide, archive = make_mod(work, (before_module / AREA).read_bytes(), structured)
     log = work / "install.log"
     desktop_receipt = None
@@ -577,7 +612,7 @@ def install(args: argparse.Namespace) -> None:
         transcript = install_cli(args, work, game, guide, archive, log)
     if "Patcher install log " not in transcript:
         raise ValueError(f"no completed Patcher instruction in {log}")
-    operation_count = 9 if structured else 2
+    operation_count = 10 if structured else 2
     if args.patcher_engine == "ody-patcher":
         completion = (
             f"Built-in OdyPatcher: {operation_count} configured, {operation_count} completed, "

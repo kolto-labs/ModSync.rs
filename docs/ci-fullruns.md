@@ -34,7 +34,9 @@ original data so the same guide can edit specific indices and replace
 an NCS member. It also compiles an original NSS source using the script
 interface from a generated BIF and verifies its NCS action and argument.
 The guide appends text to the talk table and uses that
-string reference in a 2DA read from a generated BIF. The comparison
+string reference in a 2DA read from a generated BIF. It also supplies
+the indexed global catalog to each patcher and checks that the new
+variable lands after every projected row. The comparison
 requires every other file and module member to stay unchanged.
 
 The fixture uses authored names and values for these patch targets.
