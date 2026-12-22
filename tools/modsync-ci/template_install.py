@@ -19,6 +19,8 @@ FIXTURE_MODULE = "modules/fixture_scope.mod"
 FIXTURE_BIF = "data/fixture_scope.bif"
 FIXTURE_TABLE = "fixture_strings.2da"
 GLOBAL_CATALOG = "globalcat.2da"
+SPELL_TABLE = "spells.2da"
+SPELL_LABEL = "MS_FIXTURE_SPELL"
 FIXTURE_GLOBAL = "MS_FIXTURE_READY"
 FIXTURE_SCRIPT = "fixture_hook.ncs"
 COMPILE_SOURCE = "fixture_compile.nss"
@@ -70,7 +72,7 @@ Comments={AREA_COMMENT}
 STRUCTURED_SECTIONS = {
     "tlk": "StrRef7=0\n",
     "install": r"Install_folder0=modules\fixture_scope.mod" + "\n",
-    "tables": f"Table1={FIXTURE_TABLE}\nTable2={GLOBAL_CATALOG}\n",
+    "tables": f"Table1={FIXTURE_TABLE}\nTable2={GLOBAL_CATALOG}\nTable3={SPELL_TABLE}\n",
     "compile": f"File0={COMPILE_SOURCE}\n",
     "gff": f"File1={FIXTURE_ARE}\nFile2={FIXTURE_GIT}\nFile3={FIXTURE_DLG}\n",
     "sections": rf"""[Install_folder0]
@@ -117,6 +119,8 @@ class StructuredPatch:
     documents: dict[str, dict]
     table: list[dict]
     global_catalog: list[dict]
+    spells: list[dict]
+    spell_source: str
     tlk: bytes
 
 
@@ -249,6 +253,21 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: di
         *globals_before,
         {"_row": str(len(globals_before)), "name": FIXTURE_GLOBAL, "type": "Boolean"},
     ]
+    spell_command = [kq, "--no-cache", "--install", game, "cat", SPELL_TABLE]
+    spells = json.loads(subprocess.check_output(spell_command, text=True))
+    spell_rows = spells["content"]
+    spell_shape = layout["bif_table_shapes"][SPELL_TABLE]
+    labels = spell_shape["row_labels"]
+    columns = set(spell_shape["columns"]) | {"_row"}
+    k1 = layout["game"] == "k1"
+    if ((k1 and spells["path"] != "rims/global.rim/" + SPELL_TABLE)
+            or (not k1 and spells["source"] != "chitin")
+            or not spell_rows or [row["_row"] for row in spell_rows] != labels
+            or any(row.keys() != columns for row in spell_rows)
+            or not labels[-1].isascii() or not labels[-1].isdecimal()
+            or spell_rows[-1]["label"] == SPELL_LABEL):
+        raise ValueError("expected the complete projected spell table in the native game archive")
+    spells_after = [*spell_rows[:-1], dict(spell_rows[-1], label=SPELL_LABEL)]
     header = [kq, "--no-cache", "--install", game, "cat", "nwscript.nss"]
     if json.loads(subprocess.check_output(header, text=True))["source"] != "chitin":
         raise ValueError("expected the original script interface in the generated BIF")
@@ -261,11 +280,14 @@ def prepare_structured(kq: Path, work: Path, game: Path, study: Path, layout: di
             COMPILE_SOURCE: f'void main() {{ PrintString("{COMPILED_TEXT}"); }}\n'.encode("ascii"),
             FIXTURE_TABLE: subprocess.check_output([*get_table, "--raw"]),
             GLOBAL_CATALOG: subprocess.check_output([*catalog_command, "--raw"]),
+            SPELL_TABLE: subprocess.check_output([*spell_command, "--raw"]),
         },
         module_before=before,
         documents={FIXTURE_ARE: are, FIXTURE_GIT: git, FIXTURE_DLG: dlg},
         table=rows,
         global_catalog=globals_after,
+        spells=spells_after,
+        spell_source=spells["path"],
         tlk=expected_tlk,
     )
 
@@ -299,6 +321,12 @@ def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) 
     catalog_path = "override/" + GLOBAL_CATALOG
     if catalog["path"] != catalog_path or catalog["content"] != patch.global_catalog:
         raise ValueError("expected one new global after the unchanged projected catalog rows")
+    spells = json.loads(subprocess.check_output(
+        [kq, "--no-cache", "--install", game, "cat", SPELL_TABLE], text=True
+    ))
+    spells_path = "override/" + SPELL_TABLE
+    if spells["path"] != spells_path or spells["content"] != patch.spells:
+        raise ValueError("expected only the last projected spell row's label to change")
     compiled = json.loads(subprocess.check_output(
         [kq, "--no-cache", "--install", game, "cat", "--disasm", COMPILED_SCRIPT], text=True
     ))
@@ -315,6 +343,7 @@ def verify_structured(kq: Path, game: Path, work: Path, patch: StructuredPatch) 
         FIXTURE_MODULE: digest(path),
         table_path: digest(game / table_path),
         catalog_path: digest(game / catalog_path),
+        spells_path: digest(game / spells_path),
         "dialog.tlk": digest(tlk),
         compiled_path: digest(game / compiled_path),
     }
@@ -390,7 +419,16 @@ def make_mod(work: Path, original_area: bytes, structured: StructuredPatch | Non
     mods = work / "mods"
     mods.mkdir()
     archive = mods / (ARCHIVE + ".zip")
-    sections = STRUCTURED_SECTIONS if structured else dict.fromkeys(STRUCTURED_SECTIONS, "")
+    sections = STRUCTURED_SECTIONS.copy() if structured else dict.fromkeys(STRUCTURED_SECTIONS, "")
+    if structured:
+        sections["sections"] += f"""[{SPELL_TABLE}]
+ChangeRow0=fixture_spell_label
+
+[fixture_spell_label]
+RowLabel={structured.spells[-1]["_row"]}
+label={SPELL_LABEL}
+
+"""
     members = {
         "tslpatchdata/changes.ini": CHANGES.format_map(sections).encode("ascii"),
         "tslpatchdata/" + AREA: original_area,
@@ -612,7 +650,7 @@ def install(args: argparse.Namespace) -> None:
         transcript = install_cli(args, work, game, guide, archive, log)
     if "Patcher install log " not in transcript:
         raise ValueError(f"no completed Patcher instruction in {log}")
-    operation_count = 10 if structured else 2
+    operation_count = 11 if structured else 2
     if args.patcher_engine == "ody-patcher":
         completion = (
             f"Built-in OdyPatcher: {operation_count} configured, {operation_count} completed, "
@@ -663,7 +701,7 @@ def install(args: argparse.Namespace) -> None:
         comparison[FIXTURE_MODULE] = module_content_hash(game / FIXTURE_MODULE)
     save_json(work / "comparison-manifest.json", comparison)
     receipt = {
-        "schema_version": 6 if structured else 3,
+        "schema_version": 7 if structured else 3,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
@@ -688,6 +726,10 @@ def install(args: argparse.Namespace) -> None:
     }
     if structured:
         receipt["compiled_script_sha256"] = fixture_files["override/" + COMPILED_SCRIPT]
+    if structured:
+        receipt["spell_table_sha256"] = fixture_files["override/" + SPELL_TABLE]
+        receipt["spell_source"] = structured.spell_source
+        receipt["spell_row_label"] = structured.spells[-1]["_row"]
     if inventory_sha256 is not None:
         receipt["projected_inventory_sha256"] = inventory_sha256
     if desktop_receipt is not None:
