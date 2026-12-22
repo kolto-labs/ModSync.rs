@@ -44,10 +44,15 @@ try {
     return {"file": path.name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
 
 
-def probe(receipt, output):
+def probe(receipt, output, expected_architecture):
     require(sys.platform == "win32" and C.sizeof(C.c_void_p) == 8,
-            "requires Windows x64 Python")
-    require(platform.machine().upper() in ("AMD64", "X86_64"), "requires x64, not ARM64")
+            "requires 64-bit Windows Python")
+    matching_architectures = {
+        "x64": ("AMD64", "X86_64"),
+        "arm64": ("ARM64", "AARCH64"),
+    }
+    require(platform.machine().upper() in matching_architectures[expected_architecture],
+            f"requires {expected_architecture} Windows Python")
     user = C.WinDLL("user32", use_last_error=True)
     kernel = C.WinDLL("kernel32", use_last_error=True)
     wts = C.WinDLL("wtsapi32", use_last_error=True)
@@ -221,6 +226,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--expected-sha", required=True)
+    parser.add_argument("--architecture", choices=("x64", "arm64"), default="x64")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     receipt = {"schema": 1, "status": "blocked", "tray_lifecycle_acceptance": "unverified",
@@ -241,7 +247,7 @@ def main():
         changed = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"],
                                           cwd=root, text=True, timeout=10).strip()
         require(not changed, "tracked checkout has local modifications")
-        probe(receipt, args.output)
+        probe(receipt, args.output, args.architecture)
         receipt["status"] = "passed"
     except Exception as error:
         receipt["error"] = f"{type(error).__name__}: {error}"
