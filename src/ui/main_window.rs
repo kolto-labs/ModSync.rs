@@ -21,7 +21,6 @@ pub(super) struct State {
     drop_previous_focus: Option<egui::Id>,
     pub status: String,
     raw: String,
-    pub raw_edited: bool,
     generated_guid: String,
     format: usize,
     candidate: Option<Guide>,
@@ -349,7 +348,6 @@ impl App {
             }
             Ok(Output::Raw(text)) => {
                 self.shell.raw = text;
-                self.shell.raw_edited = false;
                 self.shell.context = finished.context;
                 self.shell.candidate = None;
                 self.shell.status = "Raw document rendered from the captured guide.".into();
@@ -548,7 +546,6 @@ impl App {
                                     )
                                     .changed()
                                 {
-                                    self.shell.raw_edited = true;
                                     self.shell.candidate = None;
                                 }
                             });
@@ -571,7 +568,7 @@ impl App {
             self.shell.raw_open = open;
         }
         if self.shell.about {
-            egui::Window::new("About ModSync.rs").open(&mut self.shell.about).show(ctx,|ui|{ui.heading(format!("ModSync.rs {}",env!("MODSYNC_VERSION")));ui.label("Load a guide, choose your mods, and install in guide order. Desktop and command-line tools share installation and recovery operations.");});
+            egui::Window::new("About ModSync.rs").open(&mut self.shell.about).show(ctx,|ui|{ui.heading(format!("ModSync.rs {}",env!("CARGO_PKG_VERSION")));ui.label("Load a guide, choose your mods, and install in guide order. Desktop and command-line tools share installation and recovery operations.");});
         }
         if self.shell.log_open {
             let mut open = true;

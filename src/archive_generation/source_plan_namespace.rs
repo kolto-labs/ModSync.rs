@@ -1958,7 +1958,7 @@ pub(crate) fn verification(pending: &Component) -> Result<Value> {
         .context("Invalid namespace owner")?
         .remove("IsSelected");
     Ok(
-        json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,"ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),
+        json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,"ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),
         "ArchiveSha256":authority,"ArchiveFilename":"source-plan-selected-namespace-authority-v1","ReplayDigest":value_digest(&value)?,"IdentityVersion":2}),
     )
 }

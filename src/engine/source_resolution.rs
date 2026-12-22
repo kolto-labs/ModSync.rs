@@ -255,7 +255,7 @@ impl Engine {
             );
             if self.install {
                 ensure!(
-                    !self.requires_process_trust("Patcher") || self.settings.allow_processes,
+                    self.settings.allow_processes,
                     "Patcher needs explicit trust: enable external programs (--allow-processes)"
                 );
                 ensure!(

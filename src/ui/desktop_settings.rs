@@ -73,9 +73,6 @@ impl State {
             || self.queued.is_some()
             || self.protocol.busy()
     }
-    pub fn can_background(&self) -> bool {
-        !self.busy() && self.loaded && self.consent.is_none() && !self.open
-    }
     pub fn closed(&self) -> bool {
         !self.busy()
             && self

@@ -13,9 +13,7 @@ import time
 
 sys.dont_write_bytecode = True
 
-from build_package import (
-    ROOT, binary, digest, git, regular, require, validate_release_version, validate_windows_resource,
-)
+from build_package import ROOT, binary, digest, git, regular, require, validate_windows_resource
 
 
 def capture(command, environment):
@@ -38,13 +36,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--target", required=True)
-    parser.add_argument("--version", required=True)
     parser.add_argument("--output-dir", type=Path, required=True, help="New directory outside checkout; retained on failure")
     parser.add_argument("--toolchain", required=True, help="Installed exact Rust version, for example 1.95.0")
     parser.add_argument("--windows-resource-object", type=Path)
     parser.add_argument("--windows-resource-receipt", type=Path)
     args = parser.parse_args()
-    validate_release_version(args.version)
     require(args.toolchain.isascii() and len(args.toolchain.split(".")) == 3 and all(part.isdecimal() for part in args.toolchain.split(".")), "Use an exact installed Rust release")
     target = json.loads((ROOT / "packaging/targets.json").read_text())["targets"].get(args.target)
     require(target is not None, "Unknown retained target")
@@ -60,12 +56,11 @@ def main():
             environment.pop(name, None)
     environment["CARGO_TARGET_DIR"] = str(build)
     environment["CARGO_NET_OFFLINE"] = "true"
-    environment["MODSYNC_RELEASE_VERSION"] = args.version
     rustup = shutil.which("rustup")
     require(rustup is not None, "An installed rustup toolchain is required; this helper never installs one")
     cargo = [rustup, "run", args.toolchain, "cargo"]
     rustc = [rustup, "run", args.toolchain, "rustc"]
-    receipt = {"schemaVersion": 1, "sourceCommit": args.commit, "target": args.target, "version": args.version,
+    receipt = {"schemaVersion": 1, "sourceCommit": args.commit, "target": args.target,
                "cargoLockSha256": initial["cargoLockSha256"], "sourceStart": initial,
                "host": {"os": platform.system(), "architecture": platform.machine()},
                "nativeAcceptance": "unverified", "publication": False, "offline": True,
@@ -80,7 +75,7 @@ def main():
             resource_bytes = args.windows_resource_receipt.read_bytes()
             require(len(resource_bytes) <= 1024 * 1024, "Resource receipt exceeds 1 MiB")
             resource = json.loads(resource_bytes)
-            validate_windows_resource(resource, args.target, args.version)
+            validate_windows_resource(resource, args.target)
             require(digest(args.windows_resource_object) == resource["objectSha256"], "Resource object digest mismatch")
             copied = output / "resources.obj"
             shutil.copyfile(regular(args.windows_resource_object), copied)

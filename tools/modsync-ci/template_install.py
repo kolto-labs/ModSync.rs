@@ -37,8 +37,6 @@ FIXTURE_LINE = b"An original patch caption."
 TLK_HEADER = struct.Struct("<8sIII")
 TLK_RECORD = struct.Struct("<I16sIIIII")
 RETAIL_BINARY_EXTENSIONS = {".asi", ".dll", ".exe", ".flt", ".m3d"}
-LOOSE_NAME = "studyloose.txt"
-LOOSE_BYTES = b"Original Sky Study loose-file notice.\n"
 NOTICES = (
     ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
     ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
@@ -548,8 +546,6 @@ label={SPELL_LABEL}
             entry.external_attr = 0o100644 << 16
             bundle.writestr(entry, data)
 
-    loose = mods / LOOSE_NAME
-    loose.write_bytes(LOOSE_BYTES)
     guide = work / "guide.json"
     save_json(
         guide,
@@ -559,12 +555,6 @@ label={SPELL_LABEL}
                     "Guid": COMPONENT_GUID,
                     "Name": "Sky Study fixture guide" if structured else "Sky Study camera and area",
                     "IsSelected": True,
-                    "ResourceRegistry": {
-                        f"https://example.invalid/{LOOSE_NAME}": {
-                            "Files": {LOOSE_NAME: True},
-                            "ContentHashSHA256": digest(loose),
-                        }
-                    },
                     "Instructions": [
                         {
                             "Action": "Extract",
@@ -579,11 +569,6 @@ label={SPELL_LABEL}
                             for action, name, _ in NOTICES
                         ),
                         *audio_instructions,
-                        {
-                            "Action": "Copy",
-                            "Source": [f"<<modDirectory>>/{LOOSE_NAME}"],
-                            "Destination": "<<gameDirectory>>/override",
-                        },
                         {
                             "Action": "Patcher",
                             "Source": ["<<modDirectory>>/" + ARCHIVE],
@@ -824,9 +809,6 @@ def install(args: argparse.Namespace) -> None:
             raise ValueError(f"{action} installed unexpected bytes for {name}")
         if extracted.is_file() != (action == "Copy"):
             raise ValueError(f"{action} left unexpected source state for {name}")
-    if any(path.read_bytes() != LOOSE_BYTES for path in (
-            archive.parent / LOOSE_NAME, game / "override" / LOOSE_NAME)):
-        raise ValueError("copy of the pinned top-level loose file changed its contents")
     fixture_files = verify_structured(args.kq, game, work, structured) if structured else {}
     if audio is not None:
         extracted_audio = archive.parent / REVIEWED_SLOT / FIXTURE_AUDIO_MEMBER
@@ -841,7 +823,6 @@ def install(args: argparse.Namespace) -> None:
         **manifest,
         "override/" + TABLE: after_hash,
         study_module: digest(module),
-        "override/" + LOOSE_NAME: hashlib.sha256(LOOSE_BYTES).hexdigest(),
         **fixture_files,
         **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
     }
@@ -853,14 +834,13 @@ def install(args: argparse.Namespace) -> None:
         comparison[structured.module_path] = module_content_hash(game / structured.module_path)
     save_json(work / "comparison-manifest.json", comparison)
     receipt = {
-        "schema_version": 9 if structured else 4,
+        "schema_version": 7 if structured else 3,
         "mode": args.mode,
         "game": args.game,
         "patcher_engine": args.patcher_engine,
         "status": "installed",
         "guide_sha256": digest(guide),
         "archive_sha256": digest(archive),
-        "loose_source_sha256": digest(archive.parent / LOOSE_NAME),
         "kq_sha256": digest(args.kq),
         "modsync_sha256": digest(args.modsync),
         "baseline_manifest_sha256": digest(work / "baseline-manifest.json"),

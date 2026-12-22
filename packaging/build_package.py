@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import plistlib
-import re
 import shutil
 import struct
 import subprocess
@@ -70,16 +69,9 @@ def sha256_text(value):
     return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
-def validate_release_version(version):
-    require(re.fullmatch(r"(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}", version)
-            and all(int(part) <= 65535 for part in version.split(".")),
-            "Release version requires three decimal components in 0..65535")
-
-
-def validate_build_receipt(build, commit, target, lock_digest, version):
+def validate_build_receipt(build, commit, target, lock_digest):
     require(build.get("schemaVersion") == 1 and build.get("status") == "built", "A successful producing build receipt is required")
     require(build.get("sourceCommit") == commit and build.get("target") == target and build.get("cargoLockSha256") == lock_digest, "Build receipt source/lock/target differs")
-    require(build.get("version") == version, "Build receipt version differs from package version")
     expected = {"commit": commit, "status": "", "cargoLockSha256": lock_digest}
     require(build.get("sourceStart") == expected and build.get("sourceEnd") == expected, "Build receipt must prove unchanged clean source at both boundaries")
     require(build.get("offline") is True and build.get("publication") is False and build.get("nativeAcceptance") == "unverified", "Unsupported producing build receipt policy")
@@ -96,7 +88,8 @@ def validate_windows_resource(resource, target, package_version=None):
     parts = version.split(".")
     require(len(parts) == 4 and all(part.isascii() and part.isdecimal() and int(part) <= 65535 for part in parts), "Invalid Windows resource version")
     if package_version is not None:
-        validate_release_version(package_version)
+        release = package_version.split(".")
+        require(len(release) == 3 and all(part.isascii() and part.isdecimal() and int(part) <= 65535 for part in release), "Windows package version requires three decimal components in 0..65535")
         require(version == package_version + ".0", "Resource version differs from package version")
     template = regular(ROOT / "packaging/windows_resources.rc.in").read_bytes()
     require(resource.get("templateSha256") == hashlib.sha256(template).hexdigest(), "Resource template differs from committed source")
@@ -162,7 +155,7 @@ def main():
     initial_source = source_state()
     require(initial_source["commit"] == args.commit, "Package commit must be the checked-out full HEAD")
     require(not initial_source["status"], "Release input checkout must be clean, including untracked files")
-    validate_release_version(args.version)
+    require(args.version and all(c.isalnum() or c in ".-_" for c in args.version), "Unsafe version spelling")
     binary(args.binary, target, "console")
     require(regular(args.build_receipt).stat().st_size <= 1024 * 1024, "Build receipt exceeds 1 MiB")
     build_bytes = args.build_receipt.read_bytes()
@@ -170,7 +163,7 @@ def main():
     build = json.loads(build_bytes)
     build_digest = hashlib.sha256(build_bytes).hexdigest()
     registration_token = f"org.modsync.rust.{args.commit}.{build_digest[:16]}"
-    validate_build_receipt(build, args.commit, args.target, initial_source["cargoLockSha256"], args.version)
+    validate_build_receipt(build, args.commit, args.target, digest(ROOT / "Cargo.lock"))
     require(build["binaries"]["modsync"] == digest(args.binary), "Console binary differs from build receipt")
     if target["os"] == "windows":
         require(args.gui_launcher is not None, "Windows needs its GUI-subsystem launcher")
@@ -236,6 +229,7 @@ def main():
             copy(args.platform_icon, staged_icon)
             require(digest(staged_icon) == icon_hash, "Icon changed during staging")
         if target["os"] == "macos":
+            require(1 <= len(args.version.split('.')) <= 3 and all(part.isascii() and part.isdecimal() for part in args.version.split('.')), "macOS version requires one to three decimal components")
             info = {"CFBundleIdentifier": "org.modsync.rust.stable", "CFBundleName": "ModSync", "CFBundleExecutable": "modsync", "CFBundlePackageType": "APPL", "CFBundleVersion": args.version, "CFBundleShortVersionString": args.version, "CFBundleIconFile": "modsync.icns", "NSHighResolutionCapable": True, "ModSyncPackageToken": registration_token, "ModSyncChannel": "stable", "CFBundleURLTypes": [{"CFBundleURLName": "ModSync and Nexus links", "CFBundleURLSchemes": ["modsync", "nxm"]}]}
             (root / "Contents/Info.plist").write_bytes(plistlib.dumps(info, sort_keys=True))
         if target["os"] == "linux":
@@ -260,7 +254,7 @@ def main():
         json_file(manifest_path, manifest)
         archive = scratch / final.name
         archive_tree(root, archive, epoch, target["vehicle"])
-        record = {"schemaVersion": 1, "sourceCommit": args.commit, "target": args.target, "version": args.version, "archive": final.name, "sha256": digest(archive), "manifestSha256": digest(manifest_path), "buildReceiptSha256": build_digest, "publication": False, "nativeAcceptance": "unverified", "binaryBuildProvenance": "supplied build receipt verified for commit/lock/target/version/binary hashes; build issuer authentication is external"}
+        record = {"schemaVersion": 1, "sourceCommit": args.commit, "target": args.target, "archive": final.name, "sha256": digest(archive), "manifestSha256": digest(manifest_path), "buildReceiptSha256": build_digest, "publication": False, "nativeAcceptance": "unverified", "binaryBuildProvenance": "supplied build receipt verified for commit/lock/target/binary hashes; build issuer authentication is external"}
         # Source resources and provenance were read over time. Reject drift before
         # publishing the assembled bytes under the captured commit identity.
         require(source_state() == initial_source, "Source or lockfile changed during package assembly")

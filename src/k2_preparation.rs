@@ -339,7 +339,7 @@ pub(crate) fn master_verification(pending: &Component) -> Result<Value> {
         .context("Invalid Lightsaber verification")?
         .remove("IsSelected");
     Ok(
-        json!({"Reviewer":crate::draft::review::VERIFIER_NAME,"Kind":crate::draft::review::VERIFICATION_KIND,"ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),"ArchiveSha256":sha(&serde_json::to_vec(&recipe())?),"ArchiveFilename":PROFILE,"ReplayDigest":crate::archive_generation::reviewed_manual::value_digest(&value)?,"IdentityVersion":2}),
+        json!({"Reviewer":crate::draft::review::VERIFIER_NAME,"Kind":crate::draft::review::VERIFICATION_KIND,"ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),"ArchiveSha256":sha(&serde_json::to_vec(&recipe())?),"ArchiveFilename":PROFILE,"ReplayDigest":crate::archive_generation::reviewed_manual::value_digest(&value)?,"IdentityVersion":2}),
     )
 }
 pub(crate) fn verify_master_runtime(

@@ -343,7 +343,7 @@ pub(super) fn verification(c: &Component) -> Result<Value> {
         .context("Invalid UCO identity")?
         .remove("IsSelected");
     Ok(
-        json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,"ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),
+        json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,"ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),
         "ArchiveSha256":a.digest,"ArchiveFilename":"reviewed-uco-original-source-masters-v1","ReplayDigest":super::super::reviewed_manual::value_digest(&value)?,"IdentityVersion":2}),
     )
 }

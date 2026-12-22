@@ -216,7 +216,7 @@ pub(crate) fn verification(pending: &Component) -> Result<Value> {
     let digest = super::reviewed_manual::value_digest(&value)?;
     Ok(
         json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,
-        "ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),"ArchiveSha256":digest,
+        "ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),"ArchiveSha256":digest,
         "ArchiveFilename":"compiled-guide-duplicate-cleanup-source-v1","ReplayDigest":digest,"IdentityVersion":2}),
     )
 }
