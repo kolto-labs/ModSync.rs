@@ -59,17 +59,22 @@ sharing and protected-close policy. Disabling the setting restores the window
 and removes the icon. The packaged application icon is used when available;
 ordinary Cargo builds fall back to the Windows application icon. Windows may
 place the icon in its notification-area overflow according to the user's OS
-settings. These are implementation boundaries, not completed native acceptance:
-Windows menu interaction, hide/restore, Explorer restart, registration failure,
-protected quit, and opt-in persistence still require a native Windows session.
+settings. The [Windows x64 source-branch replay](https://github.com/kolto-labs/ModSync.rs/actions/runs/49983578792)
+exercised the menu, hide and restore, Explorer restart, setting changes, and
+the two guarded quit paths. Repeat those checks on a package built from this
+combined source. Native x86 use, protocol activation, and forced registration
+failure are still open.
 
 On macOS, **Show sharing controls in the menu bar** enables an AppKit status
 item while background sharing and Dock minimization are enabled. The menu shows
 sharing status and offers Open, Pause, Resume, and Quit. Menu actions restore the
 main window and use the existing sharing and protected-close checks. Closing an
 eligible window minimizes it to the Dock, which remains available when the menu
-bar is full. Disabling the setting removes the status item. Native macOS menu
-interaction still requires verification.
+bar is full. Disabling the setting removes the status item. The [macOS source-branch replay](https://github.com/kolto-labs/ModSync.rs/actions/runs/49952820422)
+exercised active minimize, reopening the same window, Pause and Resume,
+cancelled Quit, and confirmed exit. Repeat those checks on the combined
+package. That replay did not exercise the Dock fallback with an unavailable
+status item.
 
 ## Configured SOCKS5 fallback
 
