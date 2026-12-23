@@ -4336,7 +4336,10 @@ pub fn derive_from_download_link_with_paths(
         }
     };
 
-    let component_guid = uuid::Uuid::new_v4().to_string();
+    // Keep the mod identity tied to its landing page. The exact pinned URL is
+    // still retained in the resource registry and drives the version-specific
+    // archive, SHA-256, and torrent/info-hash identity.
+    let component_guid = crate::resource_index::mod_page_guid(raw_url);
     let mut meta = serde_json::Map::new();
     if let Some(name) = request.filename.as_deref() {
         let mut files = serde_json::Map::new();
