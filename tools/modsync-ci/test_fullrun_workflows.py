@@ -286,7 +286,7 @@ class WorkflowGraph(unittest.TestCase):
 
     def test_pr_ci_excludes_retail_jobs_and_duplicate_pushes(self):
         expected_jobs = {
-            "rust-build.yml": {"lint"},
+            "rust-build.yml": {"lint", "tauri"},
             "ci-tooling.yml": {"toolkit"},
             "template-install.yml": {"plan", "template_install", "template_comparison"},
         }

@@ -3,6 +3,11 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
   workflow_dispatch:
+    inputs:
+      tauri_native:
+        description: Also build Tauri on macOS and Windows
+        type: boolean
+        default: false
 permissions: {contents: read}
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
@@ -51,3 +56,42 @@ jobs:
           echo "CXXFLAGS_x86_64_pc_windows_gnu=-I$dir" >> "$GITHUB_ENV"
       - run: cargo clippy --locked --no-default-features --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
       - run: cargo clippy --locked --lib --bin modsync --target x86_64-pc-windows-gnu -- -D warnings
+
+
+  tauri:
+    name: Build Tauri on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.tauri_native && '["ubuntu-24.04","macos-latest","windows-latest"]' || '["ubuntu-24.04"]') }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: desktop/tauri/src-tauri
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/tauri/package-lock.json
+      - name: Install Linux webview dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libxdo-dev libssl-dev
+      - name: Build desktop with its embedded interface
+        working-directory: desktop/tauri
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom-protocol
