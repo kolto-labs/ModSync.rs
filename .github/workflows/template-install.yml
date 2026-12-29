@@ -73,7 +73,9 @@ jobs:
             ':(exclude).github/workflows/template-install.yml' \
             ':(exclude).github/workflows/fullrun.yml' \
             ':(exclude)tools/modsync-ci/verify_stock_input_bundle.py' \
-            ':(exclude)tools/modsync-ci/template_install.py'
+            ':(exclude)tools/modsync-ci/template_install.py' \
+            ':(exclude)tools/modsync-ci/test_fullrun_workflows.py'
+          test "$(git hash-object tools/modsync-ci/test_fullrun_workflows.py)" = "c844c2c4a1c70d84868f9f3fee1f33ba0ff5a38c"
           test "$(git hash-object tools/modsync-ci/template_install.py)" = "80cdf2527b031320215addcc50f4c243dd038fb7"
           gh run download "$STOCK_INPUT_RUN_ID" --repo "$GITHUB_REPOSITORY" \
             --name modsync-full-stock-inputs --dir "$RUNNER_TEMP/stock-bundle"
