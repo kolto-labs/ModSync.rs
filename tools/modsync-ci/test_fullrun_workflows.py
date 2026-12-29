@@ -144,6 +144,24 @@ class WorkflowGraph(unittest.TestCase):
                             Path("kq"), Path("game"), layout, files, exact_inventory=True,
                         )
 
+    def test_exact_inventory_requires_shapes_instead_of_allowing_unverified_fixtures(self):
+        fixture = "modules/study.mod/module.ifo"
+        shape = {"gff_lists": {"/Root/Mod_Area_list": 1}}
+        layout = {"files": [], "resource_cardinalities": {}}
+        inventory = {"resource_cardinalities": {fixture: shape}}
+        exported = mock.Mock(returncode=0, stdout=json.dumps(inventory).encode())
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            with self.assertRaisesRegex(ValueError, "extra:.*study.mod/module.ifo"):
+                template_install.verify_projected_inventory(
+                    Path("kq"), Path("game"), layout, {},
+                    exact_inventory=True, fixture_resource_paths=frozenset({fixture}),
+                )
+            layout["resource_cardinalities"][fixture] = shape
+            template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {}, exact_inventory=True)
+            exported.stdout = b'{"resource_cardinalities": {}}'
+            with self.assertRaisesRegex(ValueError, "Missing:.*study.mod/module.ifo"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {}, exact_inventory=True)
+
     def test_template_inventory_requires_exact_resource_cardinalities(self):
         layout = {
             "files": [],

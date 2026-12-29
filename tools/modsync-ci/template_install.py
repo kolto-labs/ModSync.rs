@@ -34,6 +34,9 @@ COMPILED_TEXT = "Original compiler fixture."
 FIXTURE_ARE = "fixture_area.are"
 FIXTURE_GIT = "fixture_area.git"
 FIXTURE_DLG = "fixture_talk.dlg"
+FIXTURE_GFF_MEMBERS = (
+    "module.ifo", FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG, "fixture_crate.utp", "fixture_second.utp",
+)
 FIXTURE_LINE = b"An original patch caption."
 TLK_HEADER = struct.Struct("<8sIII")
 TLK_RECORD = struct.Struct("<I16sIIIII")
@@ -533,7 +536,7 @@ def verify_projected_inventory(
         observed_paths = set(observed_cardinalities)
         missing_paths = sorted(expected_paths - observed_paths)
         # A named fixture path still has to match exactly when it is also stock.
-        fixture_paths = (observed_paths - expected_paths) & fixture_resource_paths
+        fixture_paths = (observed_paths - expected_paths) & fixture_resource_paths if not exact_inventory else set()
         extra_paths = sorted(observed_paths - expected_paths - fixture_paths)
         fixture_cardinalities = {path: observed_cardinalities[path] for path in sorted(fixture_paths)}
         changed_paths = sorted(
@@ -783,6 +786,11 @@ def install(args: argparse.Namespace) -> None:
                 if not isinstance(authored, dict):
                     raise ValueError(f"Authored inventory is missing edition {args.game}")
                 expected_inventory = expected_inventory_with_authored_base(source, authored)
+                fixture = fixture_layout_path(FIXTURE_MODULE, source["files"])
+                fixture_gff = {f"{fixture}/{member}" for member in FIXTURE_GFF_MEMBERS}
+                omitted_fixture_gff = fixture_gff - expected_inventory["resource_cardinalities"].keys()
+                if omitted_fixture_gff:
+                    raise ValueError(f"Exact inventory is missing structured fixture shapes: {sorted(omitted_fixture_gff)}")
                 authored_inventory_sha256 = hashlib.sha256(authored_bytes).hexdigest()
         else:
             layout.write_bytes(args.layout.read_bytes())
@@ -800,16 +808,14 @@ def install(args: argparse.Namespace) -> None:
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
     fixture_resource_paths = frozenset()
-    if structured_layout is not None and "resource_cardinalities" in structured_layout:
+    if not args.exact_inventory and structured_layout is not None and "resource_cardinalities" in structured_layout:
         study = generated_fixture_path(MODULE, manifest)
         fixture = generated_fixture_path(FIXTURE_MODULE, manifest)
         gui_suffix = "_p" if args.game == "k2" else ""
         fixture_resource_paths = frozenset([
             *(f"{study}/{member}" for member in (AREA, "atrium.git", "module.ifo", "study_gate.utt")),
             *(f"override/{panel}{gui_suffix}.gui" for panel in ("barkbubble", "dialog", "mipc28x6")),
-            *(f"{fixture}/{member}" for member in (
-                "module.ifo", FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG, "fixture_crate.utp", "fixture_second.utp",
-            )),
+            *(f"{fixture}/{member}" for member in FIXTURE_GFF_MEMBERS),
         ])
     inventory_sha256 = (
         verify_projected_inventory(
