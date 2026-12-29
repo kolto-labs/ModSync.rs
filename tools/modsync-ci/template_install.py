@@ -417,6 +417,7 @@ def game_manifest(game: Path) -> dict[str, str]:
 
 def verify_projected_inventory(
     kq: Path, game: Path, layout: dict, manifest: dict[str, str], *, exact_path_case: bool = False,
+    fixture_resource_paths: frozenset[str] = frozenset(),
 ) -> str:
     present = {path.casefold() for path in manifest}
     missing_files = {path.casefold() for path in layout["files"]} - present
@@ -463,6 +464,7 @@ def verify_projected_inventory(
         raise ValueError(f"Projected archive inventory differs. "
                          f"Missing: {sorted(expected - observed)[:5]}; extra: {sorted(observed - expected)[:5]}")
     expected_cardinalities = layout.get("resource_cardinalities")
+    fixture_cardinalities = {}
     if expected_cardinalities is not None:
         if not isinstance(expected_cardinalities, dict):
             raise ValueError("Projected resource cardinalities must be an object")
@@ -472,7 +474,10 @@ def verify_projected_inventory(
         expected_paths = set(expected_cardinalities)
         observed_paths = set(observed_cardinalities)
         missing_paths = sorted(expected_paths - observed_paths)
-        extra_paths = sorted(observed_paths - expected_paths)
+        # A named fixture path still has to match exactly when it is also stock.
+        fixture_paths = (observed_paths - expected_paths) & fixture_resource_paths
+        extra_paths = sorted(observed_paths - expected_paths - fixture_paths)
+        fixture_cardinalities = {path: observed_cardinalities[path] for path in sorted(fixture_paths)}
         changed_paths = sorted(
             path for path in expected_paths & observed_paths
             if observed_cardinalities[path] != expected_cardinalities[path]
@@ -490,6 +495,8 @@ def verify_projected_inventory(
     }
     if expected_cardinalities is not None:
         evidence["resource_cardinalities"] = expected_cardinalities
+        if fixture_cardinalities:
+            evidence["fixture_resource_cardinalities"] = fixture_cardinalities
     if exact_path_case:
         evidence["exact_projected_paths"] = sorted(path for path in layout["files"] if path in manifest)
     return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -722,9 +729,22 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
+    fixture_resource_paths = frozenset()
+    if structured_layout is not None and "resource_cardinalities" in structured_layout:
+        study = generated_fixture_path(MODULE, manifest)
+        fixture = generated_fixture_path(FIXTURE_MODULE, manifest)
+        gui_suffix = "_p" if args.game == "k2" else ""
+        fixture_resource_paths = frozenset([
+            *(f"{study}/{member}" for member in (AREA, "atrium.git", "module.ifo", "study_gate.utt")),
+            *(f"override/{panel}{gui_suffix}.gui" for panel in ("barkbubble", "dialog", "mipc28x6")),
+            *(f"{fixture}/{member}" for member in (
+                "module.ifo", FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG, "fixture_crate.utp", "fixture_second.utp",
+            )),
+        ])
     inventory_sha256 = (
         verify_projected_inventory(
             args.kq, game, structured_layout, manifest, exact_path_case=args.exact_layout_case,
+            fixture_resource_paths=fixture_resource_paths,
         )
         if structured_layout is not None else None
     )

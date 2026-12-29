@@ -96,6 +96,38 @@ class WorkflowGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "did not export projected resource cardinalities"):
                 template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {})
 
+    def test_template_inventory_accepts_only_named_fixture_cardinalities(self):
+        stock = "data/Dialogs.bif/000_medstation.dlg"
+        fixture = "Modules/study.mod/module.ifo"
+        layout = {"files": [], "resource_cardinalities": {
+            stock: {"gff_lists": {"/Root/EntryList": 13}},
+        }}
+        observed = {
+            **layout["resource_cardinalities"],
+            fixture: {"gff_lists": {"/Root/Mod_Area_list": 1}},
+        }
+        exported = mock.Mock(returncode=0)
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            def verify(fixture_paths=frozenset()):
+                exported.stdout = json.dumps({"resource_cardinalities": observed}).encode()
+                return template_install.verify_projected_inventory(
+                    Path("kq"), Path("game"), layout, {}, fixture_resource_paths=fixture_paths,
+                )
+
+            with self.assertRaisesRegex(ValueError, "extra:.*study.mod/module.ifo"):
+                verify()
+            allowed = frozenset({fixture})
+            digest = verify(allowed)
+            observed[fixture] = {"gff_lists": {"/Root/Mod_Area_list": 2}}
+            self.assertNotEqual(verify(allowed), digest)
+            observed["Override/undeclared.gui"] = {"gff_lists": {}}
+            with self.assertRaisesRegex(ValueError, "extra:.*undeclared.gui"):
+                verify(allowed)
+            del observed["Override/undeclared.gui"]
+            observed[stock] = {"gff_lists": {"/Root/EntryList": 12}}
+            with self.assertRaisesRegex(ValueError, "changed:.*000_medstation.dlg"):
+                verify(allowed | {stock})
+
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
         self.assertEqual(files, {"template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
