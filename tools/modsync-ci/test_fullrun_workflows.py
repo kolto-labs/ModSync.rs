@@ -94,7 +94,7 @@ class WorkflowGraph(unittest.TestCase):
         capsule = "modules/control.mod"
         member = "module.ifo"
         layout = {
-            "files": [capsule],
+            "files": [capsule, "swkotor.exe"],
             "capsule_members": {capsule: [member]},
             "resource_cardinalities": {},
         }
@@ -102,6 +102,7 @@ class WorkflowGraph(unittest.TestCase):
         exported = mock.Mock(returncode=0)
         cases = (
             ("unexpected files", {**manifest, "override/extra.2da": "1" * 64}, layout),
+            ("unexpected files.*swkotor.exe", {**manifest, "swkotor.exe": "1" * 64}, layout),
             ("unexpected archives", manifest, {
                 **layout, "capsule_members": {capsule: [member], "modules/extra.mod": []},
             }),

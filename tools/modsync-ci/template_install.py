@@ -447,9 +447,10 @@ def verify_projected_inventory(
     if missing_data:
         raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
     if exact_inventory:
-        expected_files = (
-            set(layout["files"]) if exact_path_case else {path.casefold() for path in layout["files"]}
-        )
+        expected_data = {
+            path for path in layout["files"] if Path(path).suffix.casefold() not in RETAIL_BINARY_EXTENSIONS
+        }
+        expected_files = expected_data if exact_path_case else {path.casefold() for path in expected_data}
         actual_files = set(manifest) if exact_path_case else present
         if len(present) != len(manifest):
             raise ValueError("Projected installation has duplicate case-insensitive file paths")
