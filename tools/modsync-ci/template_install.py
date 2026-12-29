@@ -45,6 +45,21 @@ NOTICES = (
     ("Copy", "studycopy.txt", b"Original Sky Study reference notice.\n"),
     ("Move", "studymove.txt", b"Original Sky Study installation note.\n"),
 )
+CLEANUP_DIRECTORY = "override/modsync-fixture-cleanup"
+CLEANUP_INPUTS = {
+    "rename-source.txt": b"Original fixture rename notice.\n",
+    "delete-source.txt": b"Original fixture delete notice.\n",
+    "pair.tga": b"Fixture TGA sentinel.\n",
+    "pair.tpc": b"Fixture duplicate TPC sentinel.\n",
+    "standalone.tpc": b"Fixture unpaired TPC sentinel.\n",
+    "nested/pair.tpc": b"Fixture nested TPC sentinel.\n",
+}
+CLEANUP_OUTPUTS = {
+    "renamed.txt": "rename-source.txt",
+    "pair.tga": "pair.tga",
+    "standalone.tpc": "standalone.tpc",
+    "nested/pair.tpc": "nested/pair.tpc",
+}
 CHANGES = rf"""[Settings]
 FileExists=1
 InstallerMode=1
@@ -592,6 +607,24 @@ label={SPELL_LABEL}
         **{"notices/" + name: data for _, name, data in NOTICES},
         **({"tslpatchdata/" + name: data for name, data in structured.members.items()} if structured else {}),
     }
+    cleanup_directory = f"<<gameDirectory>>/{CLEANUP_DIRECTORY}"
+    cleanup_instructions = [
+        {
+            "Action": "Rename",
+            "Source": [f"{cleanup_directory}/rename-source.txt"],
+            "Destination": "renamed.txt",
+        },
+        {
+            "Action": "Delete",
+            "Source": [f"{cleanup_directory}/delete-source.txt"],
+            "Overwrite": True,
+        },
+        {
+            "Action": "DelDuplicate",
+            "Destination": cleanup_directory,
+            "Arguments": ".tpc",
+        },
+    ] if structured else []
     audio_instructions = []
     if audio is not None:
         members[FIXTURE_AUDIO_MEMBER.as_posix()] = audio
@@ -639,6 +672,7 @@ label={SPELL_LABEL}
                             for action, name, _ in NOTICES
                         ),
                         *audio_instructions,
+                        *cleanup_instructions,
                         {
                             "Action": "Patcher",
                             "Source": ["<<modDirectory>>/" + ARCHIVE],
@@ -806,7 +840,6 @@ def install(args: argparse.Namespace) -> None:
     if args.layout is not None and not isinstance(generated.get("retail_layout"), dict):
         raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
-    save_json(work / "baseline-manifest.json", manifest)
     fixture_resource_paths = frozenset()
     if not args.exact_inventory and structured_layout is not None and "resource_cardinalities" in structured_layout:
         study = generated_fixture_path(MODULE, manifest)
@@ -824,6 +857,19 @@ def install(args: argparse.Namespace) -> None:
         )
         if expected_inventory is not None else None
     )
+    cleanup_baseline = {}
+    if structured_layout is not None:
+        if any(path.casefold().startswith(CLEANUP_DIRECTORY + "/") for path in manifest):
+            raise ValueError("generated files collide with the fixture cleanup directory")
+        # Desktop validation requires the DelDuplicate destination to exist before installation.
+        (game / CLEANUP_DIRECTORY).mkdir()
+        for name, data in CLEANUP_INPUTS.items():
+            relative = f"{CLEANUP_DIRECTORY}/{name}"
+            path = game / relative
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(data)
+            cleanup_baseline[relative] = digest(path)
+    save_json(work / "baseline-manifest.json", {**manifest, **cleanup_baseline})
 
     before = camera_table(args.kq, game)
     target = next((row for row in before if row["_row"] == "1"), None)
@@ -921,6 +967,10 @@ def install(args: argparse.Namespace) -> None:
         study_module: digest(module),
         **fixture_files,
         **{"override/" + name: hashlib.sha256(data).hexdigest() for _, name, data in NOTICES},
+        **({
+            f"{CLEANUP_DIRECTORY}/{name}": cleanup_baseline[f"{CLEANUP_DIRECTORY}/{source}"]
+            for name, source in CLEANUP_OUTPUTS.items()
+        } if structured else {}),
     }
     if installed != expected_files:
         raise ValueError("unexpected game tree changes outside the declared fixture targets")
