@@ -45,7 +45,7 @@ jobs:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: ${{ inputs.stock_input_run_id && 'a95547a945f11ba9b2145de87c0d6db1f2cfa63e' || '6bfbb25e9721174c9ef86a222197cf076db25c16' }}
+      KQ_REV: ${{ inputs.stock_input_run_id && 'a95547a945f11ba9b2145de87c0d6db1f2cfa63e' || '0c13b4f3ca190171c63b37214d488af371b8a6c0' }}
       STOCK_INPUT_RUN_ID: ${{ inputs.stock_input_run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
