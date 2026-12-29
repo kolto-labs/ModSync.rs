@@ -7,6 +7,10 @@ on:
         type: choice
         options: [full, install, template]
         default: full
+      stock_input_run_id:
+        description: Reviewed text-only Actions input for the template operation
+        type: string
+        required: false
       install_profile:
         description: Retail guide installation coverage
         type: choice
@@ -42,6 +46,7 @@ jobs:
     uses: ./.github/workflows/template-install.yml
     with:
       game: ${{ inputs.game }}
+      stock_input_run_id: ${{ inputs.stock_input_run_id }}
 
   plan:
     name: Plan requested coverage
@@ -69,6 +74,11 @@ jobs:
           repository: ${{ github.repository }}
           ref: ${{ github.sha }}
           persist-credentials: false
+      - name: Require the template operation for stock inputs
+        if: inputs.stock_input_run_id
+        run: |
+          echo "::error::Select operation=template when supplying a stock input run."
+          exit 1
       - name: Freeze repository-specific source and guide identities
         id: request
         env:

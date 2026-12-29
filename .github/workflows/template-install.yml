@@ -9,12 +9,20 @@ on:
         description: Game template to install and compare
         options: [both, k1, k2]
         default: both
+      stock_input_run_id:
+        type: string
+        description: Same-repository Actions run containing the reviewed modsync-full-stock-inputs artifact
+        required: false
   workflow_call:
     inputs:
       game:
         type: string
         description: Game template to install and compare
         default: both
+      stock_input_run_id:
+        type: string
+        description: Same-repository Actions run with the reviewed stock inputs
+        required: false
 env:
   FULLRUN_DEFAULTS: >-
     {"push":"quick","pull_request":"full","workflow_dispatch":"full",
@@ -30,14 +38,15 @@ jobs:
     needs: plan
     if: needs.plan.outputs.operation == 'template'
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: ${{ inputs.stock_input_run_id && 110 || 65 }}
     strategy:
       fail-fast: false
       matrix:
         game: ${{ fromJSON(needs.plan.outputs.games) }}
     env:
       GAME: ${{ matrix.game }}
-      KQ_REV: 2cac85467a512675e557f3b9c89dc94f1e87a745
+      KQ_REV: ${{ inputs.stock_input_run_id && 'a95547a945f11ba9b2145de87c0d6db1f2cfa63e' || '6bfbb25e9721174c9ef86a222197cf076db25c16' }}
+      STOCK_INPUT_RUN_ID: ${{ inputs.stock_input_run_id }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -47,6 +56,35 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           key: fullrun-template
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: '3.12'}
+      - name: Verify and admit the reviewed full-stock input
+        if: inputs.stock_input_run_id
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STOCK_CONSUMER: 6a2857f9a5c81bcbf850335a8b33090265a407cf
+          STOCK_MANIFEST: 6ae9bf24c7965740fecd0d77d5c8449e2fcf79ccd713536bb0bff7473bc4c804
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$STOCK_INPUT_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          git fetch --no-tags --depth=1 origin "$STOCK_CONSUMER"
+          git diff --exit-code "$STOCK_CONSUMER" HEAD -- . \
+            ':(exclude).github/workflows/template-install.yml' \
+            ':(exclude).github/workflows/fullrun.yml' \
+            ':(exclude)docs/ci-workflows.md' \
+            ':(exclude)tools/modsync-ci/verify_stock_input_bundle.py' \
+            ':(exclude)tools/modsync-ci/template_install.py' \
+            ':(exclude)tools/modsync-ci/test_fullrun_workflows.py'
+          test "$(git hash-object docs/ci-workflows.md)" = "828c679d929849fa3eb24a1564591ccb134c55f2"
+          test "$(git hash-object tools/modsync-ci/test_fullrun_workflows.py)" = "c844c2c4a1c70d84868f9f3fee1f33ba0ff5a38c"
+          test "$(git hash-object tools/modsync-ci/template_install.py)" = "da456e66b9b6568966d854accb01070be1fa2bbc"
+          test "$(git hash-object tools/modsync-ci/verify_stock_input_bundle.py)" = "540cc8f59b2d5aaa54dc437a973e2b23cbabcf75"
+          gh run download "$STOCK_INPUT_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name modsync-full-stock-inputs --dir "$RUNNER_TEMP/stock-bundle"
+          python3 tools/modsync-ci/verify_stock_input_bundle.py "$RUNNER_TEMP/stock-bundle" \
+            --manifest-sha256 "$STOCK_MANIFEST" --consumer "$STOCK_CONSUMER" --generator "$KQ_REV" \
+            --game "$GAME" --output "$RUNNER_TEMP/stock-input" > "$RUNNER_TEMP/stock-admission.json"
       - name: Install the pinned Odyssey template generator
         run: |
           CARGO_TARGET_DIR="$RUNNER_TEMP/kq-target-$KQ_REV" \
@@ -61,8 +99,6 @@ jobs:
           sudo apt-get "${apt_opts[@]}" update -qq
           sudo apt-get "${apt_opts[@]}" install --no-install-recommends -y \
             xvfb xauth tesseract-ocr libgl1-mesa-dri libxkbcommon-x11-0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with: {python-version: '3.12'}
       - name: Prepare the pinned HoloPatcher backend
         run: |
           python3 -m pip install --disable-pip-version-check --no-cache-dir -q \
@@ -75,16 +111,35 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
+          layout="tools/modsync-ci/fixture-layouts/$GAME.json"
           layout_flags=(--structured-fixture)
           if [[ "$GAME" == k1 ]]; then layout_flags+=(--exact-layout-case); fi
+          if [[ -n "$STOCK_INPUT_RUN_ID" ]]; then
+            layout="$RUNNER_TEMP/stock-input/stock-layout.json"
+            layout_flags=(--structured-fixture --exact-layout-case --exact-inventory
+              --authored-inventory "$RUNNER_TEMP/stock-input/authored-inventory.json")
+          fi
           for mode in cli gui; do
             features=()
-            if [[ "$mode" == cli ]]; then features+=(--no-default-features); fi
+            desktop_flags=()
+            if [[ "$mode" == cli ]]; then
+              features+=(--no-default-features)
+            elif [[ -n "$STOCK_INPUT_RUN_ID" ]]; then
+              desktop_flags+=(--desktop-timeout-seconds 1200)
+              export LP_NUM_THREADS=2
+            fi
             if ! cargo build --locked --lib --bin modsync "${features[@]}"; then
               failed=1
               continue
             fi
             for patcher in ody-patcher holo-patcher; do
+              if [[ -n "$STOCK_INPUT_RUN_ID" ]]; then
+                free_bytes=$(df --output=avail --block-size=1 "$RUNNER_TEMP" | tail -n1)
+                if (( free_bytes < 1073741824 )); then
+                  echo "::error::Full-stock $GAME / $mode / $patcher needs at least 1 GiB of free runner scratch"
+                  exit 1
+                fi
+              fi
               echo "::group::$GAME / $mode / $patcher"
               backend=()
               if [[ "$patcher" == holo-patcher ]]; then
@@ -92,7 +147,7 @@ jobs:
               fi
               if ! python3 tools/modsync-ci/template_install.py \
                 --kq "$RUNNER_TEMP/kq/bin/kq" --modsync target/debug/modsync \
-                --layout "tools/modsync-ci/fixture-layouts/$GAME.json" "${layout_flags[@]}" \
+                --layout "$layout" "${layout_flags[@]}" "${desktop_flags[@]}" \
                 --game "$GAME" --mode "$mode" --patcher-engine "$patcher" \
                 --work-dir "$RUNNER_TEMP/template-install/$mode-$patcher" "${backend[@]}"; then
                 echo "::error::$GAME / $mode / $patcher failed"
@@ -111,6 +166,15 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Retain the verified stock input identity
+        if: always() && inputs.stock_input_run_id
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stock-admission-${{ matrix.game }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stock-admission.json
+          retention-days: 14
+          if-no-files-found: error
+
   template_comparison:
     name: Require successful installs and matching file trees
     needs: [plan, template_install]
@@ -119,6 +183,7 @@ jobs:
     timeout-minutes: 5
     env:
       GAME: ${{ inputs.game || 'both' }}
+      STOCK_INPUT_RUN_ID: ${{ inputs.stock_input_run_id }}
     steps:
       - name: Require every planned installation to succeed
         env:
@@ -133,6 +198,11 @@ jobs:
         with:
           pattern: template-*-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/template-receipts
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53
+        if: inputs.stock_input_run_id
+        with:
+          pattern: stock-admission-*-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/stock-admissions
       - name: Compare CLI and desktop outputs across patcher backends
         run: |
           python3 - <<'PY'
@@ -151,7 +221,9 @@ jobs:
           games = both if selected == "both" else (selected,)
           expected = {(game, mode, backend) for game in games for mode, backend in lanes}
           receipts = {}
-          for path in sorted(root.glob("*/*/receipt.json")):
+          # The download action adds artifact directories only for multiple matches.
+          receipt_paths = sorted([*root.glob("*/receipt.json"), *root.glob("*/*/receipt.json")])
+          for path in receipt_paths:
               receipt = json.loads(path.read_text())
               key = receipt["game"], receipt["mode"], receipt["patcher_engine"]
               if (key in receipts or receipt["status"] != "installed" or receipt["schema_version"] != 7
@@ -166,6 +238,47 @@ jobs:
               receipts[key] = receipt
           if receipts.keys() != expected:
               raise SystemExit(f"Expected {sorted(expected)}, got {sorted(receipts)}")
+          if os.environ.get("STOCK_INPUT_RUN_ID"):
+              expected_layouts = {
+                  "k1": "3c5bbb578671124bfb541c42083136ce3ff7b27fcf09e922a5a65b0188fd9079",
+                  "k2": "c277d803c8956a9153a6ebecda288d4b5d81491731dbed657b1c28834fd1367a",
+              }
+              expected_overlaid_layouts = {
+                  "k1": "2983c51c3c39d912aec2b18de0fcc4fa9174ef4c1abd531111432195ff32db95",
+                  "k2": "cbbe9f4b7b1c94ef2c6a0b191c9692b60ed92feedea53800e5d10b79603c72c0",
+              }
+              expected_inventories = {
+                  "k1": "7ed0ff84b7bfb8c0b4fa14718dad82050e1c4d18b0f1efa1ed01dcea286ee0e4",
+                  "k2": "dc446372339e76a8b2d51cb4699c68492ed5deae8d4e54d953bd0df685eeb1b4",
+              }
+              authored = "8616f37d9f36befbc3267e0339a6b90379094edb523b2bf65c2be5566c6ea11c"
+              admission_dir = Path(os.environ["RUNNER_TEMP"]) / "stock-admissions"
+              admissions = {}
+              admission_paths = sorted([*admission_dir.glob("stock-admission.json"),
+                                        *admission_dir.glob("*/stock-admission.json")])
+              for path in admission_paths:
+                  admission = json.loads(path.read_text())
+                  game = admission["game"]
+                  if game not in games or game in admissions:
+                      raise SystemExit(f"Unexpected or duplicate stock admission: {path}")
+                  expected_admission = {
+                      "game": game,
+                      "manifest_sha256": "6ae9bf24c7965740fecd0d77d5c8449e2fcf79ccd713536bb0bff7473bc4c804",
+                      "stock_layout_sha256": expected_layouts[game],
+                      "authored_inventory_sha256": authored,
+                      "consumer_source": "6a2857f9a5c81bcbf850335a8b33090265a407cf",
+                      "generator_source": "a95547a945f11ba9b2145de87c0d6db1f2cfa63e",
+                  }
+                  if admission != expected_admission:
+                      raise SystemExit(f"{game}: stock admission differs from reviewed inputs")
+                  admissions[game] = admission
+              if admissions.keys() != set(games):
+                  raise SystemExit(f"Expected stock admissions for {games}, got {sorted(admissions)}")
+              for (game, mode, backend), receipt in receipts.items():
+                  if (receipt.get("layout_sha256") != expected_overlaid_layouts[game] or
+                          receipt.get("authored_inventory_sha256") != authored or
+                          receipt.get("projected_inventory_sha256") != expected_inventories[game]):
+                      raise SystemExit(f"{game}/{mode}/{backend}: stock inventory identity mismatch")
           for game in games:
               for field in ("guide_sha256", "archive_sha256", "layout_sha256", "kq_sha256",
                             "projected_inventory_sha256", "baseline_manifest_sha256",

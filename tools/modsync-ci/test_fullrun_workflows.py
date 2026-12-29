@@ -362,7 +362,11 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(template["needs"], "plan")
         self.assertEqual(template["if"], "needs.plan.outputs.operation == 'template'")
         self.assertEqual(template["strategy"]["matrix"]["game"], "${{ fromJSON(needs.plan.outputs.games) }}")
-        self.assertRegex(template["env"]["KQ_REV"], r"^[0-9a-f]{40}$")
+        self.assertRegex(
+            template["env"]["KQ_REV"],
+            r"^\$\{\{ inputs\.stock_input_run_id && '[0-9a-f]{40}' \|\| '[0-9a-f]{40}' \}\}$",
+        )
+        self.assertEqual(template["env"]["STOCK_INPUT_RUN_ID"], "${{ inputs.stock_input_run_id }}")
         self.assertEqual(main["jobs"]["template_comparison"]["needs"], ["plan", "template_install"])
         for event, head_repo, requested, base, expected, profile in (
                 ("pull_request", None, "", "feature", "template", "full"),
@@ -448,7 +452,17 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(set(jobs), {"template", "plan", "production", "acquire", "install", "comparison", "result"})
         self.assertEqual(jobs["template"]["if"], "inputs.operation == 'template'")
         self.assertEqual(jobs["template"]["uses"], "./.github/workflows/template-install.yml")
-        self.assertEqual(jobs["template"]["with"], {"game": "${{ inputs.game }}"})
+        self.assertEqual(jobs["template"]["with"], {
+            "game": "${{ inputs.game }}",
+            "stock_input_run_id": "${{ inputs.stock_input_run_id }}",
+        })
+        for workflow_inputs in (
+                fullrun["on"]["workflow_dispatch"]["inputs"],
+                template["on"]["workflow_dispatch"]["inputs"],
+                template["on"]["workflow_call"]["inputs"]):
+            stock_input = workflow_inputs["stock_input_run_id"]
+            self.assertEqual(stock_input["type"], "string")
+            self.assertEqual(stock_input["required"], "false")
         self.assertNotIn("secrets", jobs["template"])
         self.assertEqual(template["on"]["workflow_call"]["inputs"]["game"]["default"], "both")
         self.assertEqual(jobs["plan"]["if"], "inputs.operation != 'template'")
