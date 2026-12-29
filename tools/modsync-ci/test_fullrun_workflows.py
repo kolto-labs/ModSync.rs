@@ -90,6 +90,26 @@ class WorkflowGraph(unittest.TestCase):
                     layout, {**scenario, field: conflict},
                 )
 
+    def test_authored_study_camera_uses_stock_table_row_index(self):
+        atrium = "Modules/study.mod/atrium.are"
+        authored = {
+            "paths": ["Modules/study.mod"],
+            "bif_members": {},
+            "capsule_members": {"Modules/study.mod": ["atrium.are"]},
+            "resource_cardinalities": {
+                atrium: {"gff_fields": {"/Root/CameraStyle": {"type": "Int", "value": 0}}},
+            },
+        }
+        for labels, index in (([], 0), (["2", "5", "1"], 2), (["2"], 1)):
+            with self.subTest(labels=labels):
+                layout = {"files": [], "resource_cardinalities": {}, "bif_table_shapes": {
+                    "camerastyle.2da": {"row_labels": labels},
+                }}
+                expected = template_install.expected_inventory_with_authored_base(layout, authored)
+                fields = expected["resource_cardinalities"][atrium]["gff_fields"]
+                self.assertEqual(fields["/Root/CameraStyle"], {"type": "Int", "value": index})
+        self.assertEqual(authored["resource_cardinalities"][atrium]["gff_fields"]["/Root/CameraStyle"]["value"], 0)
+
     def test_template_exact_inventory_rejects_extra_paths_and_duplicate_members(self):
         capsule = "modules/control.mod"
         member = "module.ifo"

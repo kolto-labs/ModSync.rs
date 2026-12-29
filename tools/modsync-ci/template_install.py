@@ -434,6 +434,19 @@ def expected_inventory_with_authored_base(layout: dict, authored: dict) -> dict:
         if len({path.casefold() for path in records}) != len(existing) + len(additions):
             raise ValueError(f"Authored inventory has conflicting {field} paths")
         expected[field] = records
+
+    # The authored Study module references the index of camera table row label 1.
+    labels = layout.get("bif_table_shapes", {}).get("camerastyle.2da", {}).get("row_labels", [])
+    camera_index = labels.index("1") if "1" in labels else len(labels)
+    for path, shape in authored["resource_cardinalities"].items():
+        if path.casefold() == f"{MODULE}/{AREA}":
+            fields = shape.get("gff_fields", {})
+            if fields.get("/Root/CameraStyle", {}).get("type") != "Int":
+                raise ValueError("Authored Study area inventory must define an Int CameraStyle")
+            expected["resource_cardinalities"][path] = {
+                **shape,
+                "gff_fields": {**fields, "/Root/CameraStyle": {"type": "Int", "value": camera_index}},
+            }
     return expected
 
 
