@@ -203,7 +203,7 @@ enum Content {
     Unknown,
     Disk(PathBuf),
     Scratch(
-        Arc<tempfile::NamedTempFile>,
+        Arc<archive::ScratchFile>,
         Option<u32>,
         Option<std::time::SystemTime>,
     ),
@@ -217,7 +217,11 @@ impl Content {
         }
     }
     fn open(&self) -> Result<fs::File> {
-        Ok(fs::File::open(self.path()?)?)
+        if let Self::Scratch(file, _, _) = self {
+            crate::paths::open_regular_read(file.path())
+        } else {
+            Ok(fs::File::open(self.path()?)?)
+        }
     }
 
     fn modified(&self) -> Result<Option<std::time::SystemTime>> {
@@ -4425,7 +4429,7 @@ impl Engine {
                         )?
                     } else {
                         (
-                            archive::unpack(
+                            archive::unpack_closed(
                                 content.path()?,
                                 &source,
                                 &self.settings.archive,

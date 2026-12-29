@@ -227,7 +227,11 @@ impl Engine {
             file.flush()?;
             pending.push((
                 self.settings.roots.game.join(name),
-                Content::Scratch(Arc::new(file), mode, None),
+                Content::Scratch(
+                    Arc::new(crate::archive::ScratchFile::from_temp(file)),
+                    mode,
+                    None,
+                ),
                 overwrite,
             ));
         }

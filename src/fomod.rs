@@ -767,38 +767,80 @@ pub struct ArchiveModule {
     pub info: Option<FomodInfo>,
 }
 
-/// Inspect in temporary scratch storage, retaining no extracted files.
-/// ponytail: spools the whole archive through the existing verified reader;
-/// selective metadata extraction can replace this if profiling warrants it.
+/// Inspect verified metadata in temporary scratch storage.
 pub fn inspect_archive(
     path: &std::path::Path,
     options: &crate::archive::Options,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<ArchiveModule>> {
-    let entries = crate::archive::unpack(path, path, options, cancelled)?;
-    inspect_entries_with_cancel(&entries, cancelled)
+    inspect_listed(path, path, options, cancelled)
 }
 
-/// Like [`inspect_archive`], but a verified listing decides first: only an archive
-/// that lists a `fomod/ModuleConfig.xml` is spooled to scratch storage and parsed.
+/// Use the verified inventory to spool at most one installer and its companion
+/// info file, leaving the archive verification rules shared with extraction.
 pub(crate) fn inspect_listed(
     path: &std::path::Path,
     name: &std::path::Path,
     options: &crate::archive::Options,
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<ArchiveModule>> {
-    let names = crate::archive::list(path, name, options, cancelled)?;
-    if !names.iter().any(|name| is_module_config_path(name)) {
-        return Ok(None);
+    use std::{collections::BTreeSet, path::PathBuf};
+
+    fn metadata_member(path: &std::path::Path, directory: bool) -> bool {
+        !directory
+            && path
+                .parent()
+                .and_then(std::path::Path::file_name)
+                .is_some_and(|name| name.eq_ignore_ascii_case("fomod"))
+            && path.file_name().is_some_and(|name| {
+                name.eq_ignore_ascii_case("ModuleConfig.xml")
+                    || name.eq_ignore_ascii_case("info.xml")
+            })
     }
-    inspect_entries_with_cancel(
-        &crate::archive::unpack(path, name, options, cancelled)?,
+
+    let inventory = crate::archive::list_selected(path, name, options, cancelled, metadata_member)?;
+    let mut modules = inventory
+        .iter()
+        .filter(|entry| !entry.is_directory && is_module_config_path(&entry.path));
+    let Some(module) = modules.next() else {
+        return Ok(None);
+    };
+    ensure!(
+        modules.next().is_none(),
+        "Archive contains multiple FOMOD installers"
+    );
+    let module_path = PathBuf::from(&module.path);
+    let info_path = module_path
+        .parent()
+        .unwrap()
+        .join("info.xml")
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut selected = BTreeSet::from([module_path]);
+    if let Some(info) = inventory
+        .iter()
+        .find(|entry| !entry.is_directory && entry.path.eq_ignore_ascii_case(&info_path))
+    {
+        selected.insert(PathBuf::from(&info.path));
+    }
+    let (entries, verified_inventory) = crate::archive::unpack_selected(
+        path,
+        name,
+        options,
         cancelled,
-    )
+        &selected,
+        metadata::INPUT_LIMIT as u64,
+        metadata_member,
+    )?;
+    ensure!(
+        inventory == verified_inventory && entries.len() == selected.len(),
+        "FOMOD metadata members changed during archive inspection"
+    );
+    inspect_entries_with_cancel(&entries, cancelled)
 }
 
-pub(crate) fn inspect_entries_with_cancel(
-    entries: &[crate::archive::Entry],
+pub(crate) fn inspect_entries_with_cancel<F: AsRef<std::path::Path>>(
+    entries: &[crate::archive::Entry<F>],
     cancelled: &std::sync::atomic::AtomicBool,
 ) -> Result<Option<ArchiveModule>> {
     metadata::check(cancelled)?;
@@ -832,14 +874,17 @@ pub(crate) fn inspect_entries_with_cancel(
     }
     let info = info_entry
         .map(|entry| -> Result<FomodInfo> {
-            parse_info_xml_with_cancel(&metadata::read(entry.file.path(), cancelled)?, cancelled)
+            parse_info_xml_with_cancel(
+                &metadata::read(entry.file.as_ref().as_ref(), cancelled)?,
+                cancelled,
+            )
         })
         .transpose()?;
     Ok(Some(ArchiveModule {
         module_path: module.path.clone(),
         content_root: directory.parent().unwrap().to_path_buf(),
         config: parse_module_xml_with_cancel(
-            &metadata::read(module.file.path(), cancelled)?,
+            &metadata::read(module.file.as_ref().as_ref(), cancelled)?,
             cancelled,
         )?,
         info,

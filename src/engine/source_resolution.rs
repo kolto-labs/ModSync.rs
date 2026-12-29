@@ -503,12 +503,16 @@ impl Engine {
         // --max-expanded-bytes when present, otherwise 8 GiB.
         let mut options = self.settings.archive.clone();
         options.max_expanded_bytes = Some(budget.recovery_remaining);
-        let entries = archive::unpack(content.path()?, source, &options, &budget.cancelled)?;
+        let entries = archive::unpack_closed(content.path()?, source, &options, &budget.cancelled)?;
         let mut bytes = 0u64;
         for entry in &entries {
             budget.visit()?;
             bytes = bytes
-                .checked_add(entry.file.as_file().metadata()?.len())
+                .checked_add(
+                    crate::paths::open_regular_read(entry.file.path())?
+                        .metadata()?
+                        .len(),
+                )
                 .context("Aggregate archive size overflow")?;
         }
         budget.recovery_remaining = budget.recovery_remaining.checked_sub(bytes).context(

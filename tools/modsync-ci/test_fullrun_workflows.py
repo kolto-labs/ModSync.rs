@@ -58,6 +58,180 @@ class WorkflowGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Projected archive directories are missing.*lips/empty.mod"):
                 template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
 
+    def test_authored_inventory_adds_expectations_without_shadowing_stock(self):
+        stock = "modules/base.rim"
+        authored = "modules/study.mod"
+        stock_member = f"{stock}/module.ifo"
+        authored_member = f"{authored}/module.ifo"
+        shape = {"gff_lists": {"/Root/Mod_Area_list": 1}}
+        layout = {
+            "files": [stock],
+            "capsule_members": {stock: ["module.ifo"]},
+            "resource_cardinalities": {stock_member: shape},
+        }
+        scenario = {
+            "paths": [authored],
+            "bif_members": {},
+            "capsule_members": {authored: ["module.ifo"]},
+            "resource_cardinalities": {authored_member: shape},
+        }
+        expected = template_install.expected_inventory_with_authored_base(layout, scenario)
+        self.assertEqual(expected["files"], [stock, authored])
+        self.assertEqual(set(expected["capsule_members"]), {stock, authored})
+        self.assertEqual(set(expected["resource_cardinalities"]), {stock_member, authored_member})
+        self.assertEqual(layout["files"], [stock])
+        for field, conflict in (
+            ("paths", [stock.upper()]),
+            ("capsule_members", {stock.upper(): ["module.ifo"]}),
+            ("resource_cardinalities", {stock_member: shape}),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "conflicting"):
+                template_install.expected_inventory_with_authored_base(
+                    layout, {**scenario, field: conflict},
+                )
+
+    def test_authored_study_camera_uses_stock_table_row_index(self):
+        atrium = "Modules/study.mod/atrium.are"
+        authored = {
+            "paths": ["Modules/study.mod"],
+            "bif_members": {},
+            "capsule_members": {"Modules/study.mod": ["atrium.are"]},
+            "resource_cardinalities": {
+                atrium: {"gff_fields": {"/Root/CameraStyle": {"type": "Int", "value": 0}}},
+            },
+        }
+        for labels, index in (([], 0), (["2", "5", "1"], 2), (["2"], 1)):
+            with self.subTest(labels=labels):
+                layout = {"files": [], "resource_cardinalities": {}, "bif_table_shapes": {
+                    "camerastyle.2da": {"row_labels": labels},
+                }}
+                expected = template_install.expected_inventory_with_authored_base(layout, authored)
+                fields = expected["resource_cardinalities"][atrium]["gff_fields"]
+                self.assertEqual(fields["/Root/CameraStyle"], {"type": "Int", "value": index})
+        self.assertEqual(authored["resource_cardinalities"][atrium]["gff_fields"]["/Root/CameraStyle"]["value"], 0)
+
+    def test_template_exact_inventory_rejects_extra_paths_and_duplicate_members(self):
+        capsule = "modules/control.mod"
+        member = "module.ifo"
+        layout = {
+            "files": [capsule, "swkotor.exe"],
+            "capsule_members": {capsule: [member]},
+            "resource_cardinalities": {},
+        }
+        manifest = {capsule: "0" * 64}
+        exported = mock.Mock(returncode=0)
+        cases = (
+            ("unexpected files", {**manifest, "override/extra.2da": "1" * 64}, layout),
+            ("unexpected files.*swkotor.exe", {**manifest, "swkotor.exe": "1" * 64}, layout),
+            ("unexpected archives", manifest, {
+                **layout, "capsule_members": {capsule: [member], "modules/extra.mod": []},
+            }),
+            ("archive inventory differs", manifest, {
+                **layout, "capsule_members": {capsule: [member, member]},
+            }),
+        )
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            exported.stdout = json.dumps(layout).encode()
+            digest = template_install.verify_projected_inventory(
+                Path("kq"), Path("game"), layout, manifest, exact_inventory=True,
+            )
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            for message, files, captured in cases:
+                with self.subTest(message=message):
+                    exported.stdout = json.dumps(captured).encode()
+                    with self.assertRaisesRegex(ValueError, message):
+                        template_install.verify_projected_inventory(
+                            Path("kq"), Path("game"), layout, files, exact_inventory=True,
+                        )
+
+    def test_exact_inventory_requires_shapes_instead_of_allowing_unverified_fixtures(self):
+        fixture = "modules/study.mod/module.ifo"
+        shape = {"gff_lists": {"/Root/Mod_Area_list": 1}}
+        layout = {"files": [], "resource_cardinalities": {}}
+        inventory = {"resource_cardinalities": {fixture: shape}}
+        exported = mock.Mock(returncode=0, stdout=json.dumps(inventory).encode())
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            with self.assertRaisesRegex(ValueError, "extra:.*study.mod/module.ifo"):
+                template_install.verify_projected_inventory(
+                    Path("kq"), Path("game"), layout, {},
+                    exact_inventory=True, fixture_resource_paths=frozenset({fixture}),
+                )
+            layout["resource_cardinalities"][fixture] = shape
+            template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {}, exact_inventory=True)
+            exported.stdout = b'{"resource_cardinalities": {}}'
+            with self.assertRaisesRegex(ValueError, "Missing:.*study.mod/module.ifo"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {}, exact_inventory=True)
+
+    def test_template_inventory_requires_exact_resource_cardinalities(self):
+        layout = {
+            "files": [],
+            "resource_cardinalities": {
+                "modules/study.mod/module.ifo": {
+                    "gff_lists": {"/Root/FileList": 3},
+                    "gff_fields": {"/Root/FileN": {"type": "Int", "value": 3}},
+                },
+            },
+        }
+        manifest = {}
+        exported = mock.Mock(returncode=0)
+        exported.stdout = json.dumps({
+            "capsule_members": {},
+            "bif_members": {},
+            "resource_cardinalities": layout["resource_cardinalities"],
+        }).encode()
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            digest = template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            exported.stdout = json.dumps({
+                "capsule_members": {},
+                "bif_members": {},
+                "resource_cardinalities": {},
+            }).encode()
+            with self.assertRaisesRegex(ValueError, "resource cardinalities differ.*Missing"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
+
+    def test_template_inventory_rejects_missing_resource_cardinality_export(self):
+        layout = {"files": [], "resource_cardinalities": {"module.ifo": {"gff_lists": {}}}}
+        exported = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"capsule_members": {}, "bif_members": {}}).encode(),
+        )
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            with self.assertRaisesRegex(ValueError, "did not export projected resource cardinalities"):
+                template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, {})
+
+    def test_template_inventory_accepts_only_named_fixture_cardinalities(self):
+        stock = "data/Dialogs.bif/000_medstation.dlg"
+        fixture = "Modules/study.mod/module.ifo"
+        layout = {"files": [], "resource_cardinalities": {
+            stock: {"gff_lists": {"/Root/EntryList": 13}},
+        }}
+        observed = {
+            **layout["resource_cardinalities"],
+            fixture: {"gff_lists": {"/Root/Mod_Area_list": 1}},
+        }
+        exported = mock.Mock(returncode=0)
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            def verify(fixture_paths=frozenset()):
+                exported.stdout = json.dumps({"resource_cardinalities": observed}).encode()
+                return template_install.verify_projected_inventory(
+                    Path("kq"), Path("game"), layout, {}, fixture_resource_paths=fixture_paths,
+                )
+
+            with self.assertRaisesRegex(ValueError, "extra:.*study.mod/module.ifo"):
+                verify()
+            allowed = frozenset({fixture})
+            digest = verify(allowed)
+            observed[fixture] = {"gff_lists": {"/Root/Mod_Area_list": 2}}
+            self.assertNotEqual(verify(allowed), digest)
+            observed["Override/undeclared.gui"] = {"gff_lists": {}}
+            with self.assertRaisesRegex(ValueError, "extra:.*undeclared.gui"):
+                verify(allowed)
+            del observed["Override/undeclared.gui"]
+            observed[stock] = {"gff_lists": {"/Root/EntryList": 12}}
+            with self.assertRaisesRegex(ValueError, "changed:.*000_medstation.dlg"):
+                verify(allowed | {stock})
+
     def test_workflow_entry_points(self):
         files = {path.name for path in (ROOT / ".github/workflows").iterdir() if path.is_file()}
         self.assertEqual(files, {"template-install.yml", "rust-build.yml", "ci-tooling.yml", "fullrun.yml", "production-build.yml", "pages.yml", "release.yml"})
@@ -188,7 +362,11 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(template["needs"], "plan")
         self.assertEqual(template["if"], "needs.plan.outputs.operation == 'template'")
         self.assertEqual(template["strategy"]["matrix"]["game"], "${{ fromJSON(needs.plan.outputs.games) }}")
-        self.assertRegex(template["env"]["KQ_REV"], r"^[0-9a-f]{40}$")
+        self.assertRegex(
+            template["env"]["KQ_REV"],
+            r"^\$\{\{ inputs\.stock_input_run_id && '[0-9a-f]{40}' \|\| '[0-9a-f]{40}' \}\}$",
+        )
+        self.assertEqual(template["env"]["STOCK_INPUT_RUN_ID"], "${{ inputs.stock_input_run_id }}")
         self.assertEqual(main["jobs"]["template_comparison"]["needs"], ["plan", "template_install"])
         for event, head_repo, requested, base, expected, profile in (
                 ("pull_request", None, "", "feature", "template", "full"),
@@ -274,7 +452,17 @@ class WorkflowGraph(unittest.TestCase):
         self.assertEqual(set(jobs), {"template", "plan", "production", "acquire", "install", "comparison", "result"})
         self.assertEqual(jobs["template"]["if"], "inputs.operation == 'template'")
         self.assertEqual(jobs["template"]["uses"], "./.github/workflows/template-install.yml")
-        self.assertEqual(jobs["template"]["with"], {"game": "${{ inputs.game }}"})
+        self.assertEqual(jobs["template"]["with"], {
+            "game": "${{ inputs.game }}",
+            "stock_input_run_id": "${{ inputs.stock_input_run_id }}",
+        })
+        for workflow_inputs in (
+                fullrun["on"]["workflow_dispatch"]["inputs"],
+                template["on"]["workflow_dispatch"]["inputs"],
+                template["on"]["workflow_call"]["inputs"]):
+            stock_input = workflow_inputs["stock_input_run_id"]
+            self.assertEqual(stock_input["type"], "string")
+            self.assertEqual(stock_input["required"], "false")
         self.assertNotIn("secrets", jobs["template"])
         self.assertEqual(template["on"]["workflow_call"]["inputs"]["game"]["default"], "both")
         self.assertEqual(jobs["plan"]["if"], "inputs.operation != 'template'")

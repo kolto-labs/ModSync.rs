@@ -208,7 +208,7 @@ impl Engine {
             let overwrite = relative != "swkotor.ini" || allow_ini_overwrite;
             pending.push((
                 path,
-                Content::Scratch(Arc::new(file), None, None),
+                Content::Scratch(Arc::new(archive::ScratchFile::from_temp(file)), None, None),
                 overwrite,
             ));
         }
@@ -481,7 +481,14 @@ impl Engine {
                         "Galaxy output changed while retaining bytes"
                     );
                     target.flush()?;
-                    pending.push((logical, Content::Scratch(Arc::new(target), None, None)));
+                    pending.push((
+                        logical,
+                        Content::Scratch(
+                            Arc::new(archive::ScratchFile::from_temp(target)),
+                            None,
+                            None,
+                        ),
+                    ));
                 }
             }
         }
