@@ -1409,7 +1409,7 @@ fn community_review(component: &Component, expected: &Component, spec: &BookSpec
     let mut approved = expected.metadata["DraftReview"].clone();
     approved["RequiresReview"] = json!(false);
     approved["Verification"] = json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,
-        "ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),"ArchiveSha256":spec.sha256,
+        "ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),"ArchiveSha256":spec.sha256,
         "ArchiveFilename":spec.filename,"ReplayDigest":replay_digest(expected)?,"IdentityVersion":2});
     approved["ReviewedIdentity"] = json!(draft::review::identity(component)?);
     ensure!(
@@ -2203,7 +2203,7 @@ pub(crate) fn verify_runtime(
     ensure!(
         verification
             == &json!({"Reviewer":draft::review::VERIFIER_NAME,"Kind":draft::review::VERIFICATION_KIND,
-        "ToolVersion":concat!("ModSync.rs/",env!("CARGO_PKG_VERSION")),"ArchiveSha256":spec.sha256,
+        "ToolVersion":concat!("ModSync.rs/",env!("MODSYNC_VERSION")),"ArchiveSha256":spec.sha256,
         "ArchiveFilename":spec.filename,"ReplayDigest":replay_digest(&replayed)?,"IdentityVersion":2}),
         "Runtime recipe verification does not match unchanged replayed model"
     );

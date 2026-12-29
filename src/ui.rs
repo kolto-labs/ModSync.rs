@@ -9,6 +9,10 @@ mod installing_page;
 mod main_window;
 mod maintenance;
 mod merge_panel;
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+#[cfg_attr(windows, path = "ui/native_tray_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "ui/native_tray_macos.rs")]
+mod native_tray;
 mod protocol_inbox;
 mod protocol_load;
 mod protocol_settings;
@@ -338,6 +342,8 @@ pub struct App {
     resource_watch: resource_watch::State,
     selection_panel: selection_panel::State,
     sharing: sharing::View,
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    tray: native_tray::Tray,
     sharing_continuation: Option<SharingContinuation>,
     theme: String,
     input: String,
@@ -1985,6 +1991,111 @@ impl App {
         }
     }
 
+    fn unattended_close_allowed(&self) -> bool {
+        self.automation.is_none()
+            && !self.downloads.unsaved_records
+            && !self.editor.has_draft()
+            && !self.shell.raw_open
+            && !self.shell.raw_edited
+            && !self.merge.open
+            && !self.fomod_pending()
+            && !self.fomod_editor.is_open()
+            && !self.confirm_install
+            && !self.confirm_restore
+            && self.sharing_continuation.is_none()
+            && self.peer_view.queued.is_empty()
+            && !self.selection_panel.busy()
+            && self.standalone.closed()
+            && self.maintenance.closed()
+            && self.protocol_load.closed()
+            && self.editor.settled()
+            && self.shell.settled()
+            && self.desktop.can_background()
+            && self.receiver.is_none()
+            && self.peer_view.receiver.is_none()
+    }
+
+    fn stop_and_close(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.downloads.request_stop();
+        self.sharing.close();
+        if let Some(SharingContinuation::Terminal(run, result)) = self.sharing_continuation.take() {
+            self.acquisition_terminal(run, result);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn poll_tray(&mut self, ctx: &egui::Context) {
+        use modsync::peer_sharing::State;
+        let enabled = !self.sharing.closing
+            && self.peer_view.settings.as_ref().is_some_and(|s| {
+                s.sharing
+                    && s.keep_sharing
+                    && s.close_to_taskbar
+                    && s.close_to_tray
+                    && s.mode != modsync::p2p::PeerMode::Off
+            });
+        let snapshot = self.sharing.snapshot();
+        let paused = snapshot
+            .as_ref()
+            .is_some_and(|s| !s.owner_stopped && s.state == State::Paused);
+        let ready = snapshot.as_ref().is_some_and(|s| !s.owner_stopped)
+            && !self.sharing.busy()
+            && !self.sharing.closing;
+        let status = native_tray::Status {
+            label: match snapshot.as_ref() {
+                _ if paused => "Sharing paused",
+                Some(s) if s.owner_stopped => "Sharing stopped",
+                Some(s) => match s.state {
+                    State::Sharing => "Sharing",
+                    State::Verifying => "Verifying a transfer",
+                    State::Queued if s.identity.is_some() => "Transfer queued",
+                    State::Stopping => "Stopping sharing",
+                    State::Failed => "Transfer failed",
+                    _ => "Sharing idle",
+                },
+                None => "Sharing unavailable",
+            },
+            pause: ready && !paused && self.unattended_close_allowed(),
+            resume: ready && paused && self.sharing_resume_allowed(),
+        };
+        self.tray.sync(ctx, enabled, status);
+        if self.tray.available() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        while let Some(action) = self.tray.action() {
+            match action {
+                native_tray::Action::Open => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                native_tray::Action::Pause if status.pause => {
+                    self.sharing.pause(modsync::peer_sharing::PauseReason::User)
+                }
+                native_tray::Action::Resume if status.resume => {
+                    self.sharing.resume(self.guide.as_ref())
+                }
+                native_tray::Action::Quit if self.unattended_close_allowed() => {
+                    self.stop_and_close()
+                }
+                native_tray::Action::Quit => self.sharing.close_confirm = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn sharing_resume_allowed(&self) -> bool {
+        (self.receiver.is_none()
+            || matches!(self.job, Job::Download | Job::NxmDownload | Job::Fetch))
+            && self.sharing_continuation.is_none()
+            && self.peer_view.receiver.is_none()
+            && self.peer_view.queued.is_empty()
+            && !self.fomod_pending()
+            && self
+                .maintenance
+                .resume_allowed(&self.input_stamp, self.sharing.requires_manual_resume())
+    }
+
     fn peer_settings_content(&mut self, ui: &mut egui::Ui) {
         if let Some(error) = &self.peer_view.error {
             ui.colored_label(egui::Color32::RED, error);
@@ -1997,15 +2108,7 @@ impl App {
         }) else {
             return;
         };
-        let allow_resume = (self.receiver.is_none()
-            || matches!(self.job, Job::Download | Job::NxmDownload | Job::Fetch))
-            && self.sharing_continuation.is_none()
-            && self.peer_view.receiver.is_none()
-            && self.peer_view.queued.is_empty()
-            && !self.fomod_pending()
-            && self
-                .maintenance
-                .resume_allowed(&self.input_stamp, self.sharing.requires_manual_resume());
+        let allow_resume = self.sharing_resume_allowed();
         ui.collapsing("Network options", |ui| {
             let mut changes = Vec::new();
             ui.add_enabled_ui(
@@ -2087,6 +2190,32 @@ impl App {
                     "peerCloseToTaskbar".to_owned(),
                     serde_json::json!(settings.close_to_taskbar),
                 ));
+            }
+            #[cfg(any(target_os = "linux", windows))]
+            if settings.keep_sharing && settings.close_to_taskbar {
+                if ui.add_enabled(self.peer_view.receiver.is_none(), egui::Checkbox::new(
+                    &mut settings.close_to_tray, "Use the system tray while sharing"
+                )).changed() {
+                    changes.push(("peerCloseToTray".into(), serde_json::json!(settings.close_to_tray)));
+                }
+                ui.label("Closing during a transfer keeps ModSync sharing. Use the tray to open ModSync, pause, resume or quit.");
+                if settings.close_to_tray && !self.tray.available() {
+                    ui.label("Tray unavailable. ModSync uses the taskbar.");
+                }
+            }
+            #[cfg(target_os = "macos")]
+            if settings.keep_sharing && settings.close_to_taskbar {
+                if ui.add_enabled(self.peer_view.receiver.is_none(), egui::Checkbox::new(
+                    &mut settings.close_to_tray, "Show sharing controls in the menu bar"
+                )).changed() {
+                    changes.push(("peerCloseToTray".into(), serde_json::json!(settings.close_to_tray)));
+                }
+                if settings.close_to_tray {
+                    ui.label("Closing while sharing minimizes ModSync to the Dock. Use the menu bar to reopen ModSync, pause, resume or quit.");
+                    if !self.tray.available() {
+                        ui.label("Menu bar controls are unavailable. Reopen ModSync from the Dock.");
+                    }
+                }
             }
             if !changes.is_empty() {
                 self.request_peer_settings(changes);
@@ -3514,6 +3643,8 @@ impl App {
             #[cfg(target_os = "macos")]
             native_protocol_receiver: None,
             _instance_guard: None,
+            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+            tray: Default::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
             job: Job::Validate,
             validated: false,
@@ -5079,6 +5210,8 @@ impl eframe::App for App {
         self.poll_resource_watch();
         self.poll_selection();
         self.poll_protocol_inbox(ctx);
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.poll_tray(ctx);
         let messages: Vec<_> = self
             .receiver
             .as_ref()
@@ -5203,25 +5336,30 @@ impl eframe::App for App {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             let only_background_sharing = !self.sharing.closing
-                && !self.sharing.closed()
+                && self.sharing.available()
                 && self
                     .peer_view
                     .settings
                     .as_ref()
                     .is_some_and(|s| s.keep_sharing && s.close_to_taskbar)
-                && self.automation.is_none()
-                && self.resource_watch.closed()
-                && !self.selection_panel.busy()
-                && self.standalone.closed()
-                && self.maintenance.closed()
-                && self.protocol_load.closed()
-                && self.editor.settled()
-                && self.shell.settled()
-                && self.desktop.closed()
-                && self.receiver.is_none()
-                && self.peer_view.receiver.is_none();
+                && self.unattended_close_allowed();
             if only_background_sharing {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                #[cfg(any(target_os = "linux", windows))]
+                let hidden = self.sharing.snapshot().is_some_and(|snapshot| {
+                    snapshot.identity.is_some()
+                        && !snapshot.owner_stopped
+                        && matches!(
+                            snapshot.state,
+                            modsync::peer_sharing::State::Sharing
+                                | modsync::peer_sharing::State::Verifying
+                                | modsync::peer_sharing::State::Queued
+                        )
+                }) && self.tray.hide();
+                #[cfg(not(any(target_os = "linux", windows)))]
+                let hidden = false;
+                if !hidden {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
             } else if !self.sharing.closing {
                 self.sharing.close_confirm = true;
             }
@@ -5237,14 +5375,7 @@ impl eframe::App for App {
                             .auto_id("modal.close.confirm", "Stop and close")
                             .clicked()
                         {
-                            self.cancelled.store(true, Ordering::Release);
-                            self.downloads.request_stop();
-                            self.sharing.close();
-                            if let Some(SharingContinuation::Terminal(run, result)) =
-                                self.sharing_continuation.take()
-                            {
-                                self.acquisition_terminal(run, result);
-                            }
+                            self.stop_and_close();
                         }
                         if ui
                             .button("Keep open")
@@ -5869,9 +6000,21 @@ pub fn launch(
             app.refresh_input_stamp();
             app.repaint = Some(creation.egui_ctx.clone());
             let delivery_ctx = creation.egui_ctx.clone();
-            modsync::single_instance::set_delivery_wake(move || delivery_ctx.request_repaint());
+            #[cfg(any(target_os = "linux", windows))]
+            let native_window = {
+                app.tray.window = native_tray::Window::from_creation(creation);
+                app.tray.window.clone()
+            };
+            modsync::single_instance::set_delivery_wake(move || {
+                #[cfg(any(target_os = "linux", windows))]
+                if let Some(window) = &native_window {
+                    window.restore();
+                }
+                delivery_ctx.request_repaint();
+            });
             #[cfg(target_os = "macos")]
             {
+                app.tray.window = native_tray::Window::from_creation(creation);
                 app.native_protocol_receiver = Some(native_protocol_receiver);
             }
             if let Some((protocol_receiver, instance_guard)) = primary {

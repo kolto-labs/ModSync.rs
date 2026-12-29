@@ -275,6 +275,7 @@ impl Engine {
     pub(super) fn run_external_command(
         &self,
         command: Command,
+        bounded_output: bool,
     ) -> Result<crate::patcher::standalone::CommandReceipt> {
         let timeout = std::time::Duration::from_secs(20 * 60);
         #[cfg(windows)]
@@ -291,6 +292,13 @@ impl Engine {
                 intent,
             )?
             .run(command, timeout, &self.settings.cancelled);
+        }
+        if bounded_output {
+            return crate::patcher::standalone::run_command(
+                command,
+                timeout,
+                &self.settings.cancelled,
+            );
         }
         crate::patcher::standalone::run_command_streaming(
             command,

@@ -70,7 +70,7 @@ pub struct Config {
     pub signing_secret: Option<String>,
 }
 fn default_client_version() -> String {
-    env!("CARGO_PKG_VERSION").into()
+    env!("MODSYNC_VERSION").into()
 }
 fn default_environment() -> String {
     "production".into()

@@ -220,7 +220,12 @@ fn normalize_convert_merge(arguments: Vec<OsString>, verb: usize) -> Result<Vec<
         ensure!(
             !matches!(
                 name,
-                "--input" | "-i" | "--stdin" | "--parse-directions" | "--review-draft"
+                "--input"
+                    | "-i"
+                    | "--stdin"
+                    | "--parse-directions"
+                    | "--draft-corrected"
+                    | "--review-draft"
             ),
             "Convert merge mode cannot be combined with conversion input or draft-review options; use --existing and --incoming"
         );

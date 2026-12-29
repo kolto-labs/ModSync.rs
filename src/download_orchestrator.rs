@@ -123,7 +123,7 @@ fn resolution_allows(resolution: Option<(u32, u32)>, text: &str) -> bool {
     }
 }
 
-fn sha256_file_with_cancel(path: &Path, cancelled: &AtomicBool) -> Result<String> {
+pub(crate) fn sha256_file_with_cancel(path: &Path, cancelled: &AtomicBool) -> Result<String> {
     ensure!(!cancelled.load(Ordering::Relaxed), "Acquisition cancelled");
     let mut file = crate::paths::open_regular_read(path)?;
     let mut hash = Sha256::new();
