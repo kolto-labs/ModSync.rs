@@ -58,6 +58,39 @@ class WorkflowGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Projected archive directories are missing.*lips/empty.mod"):
                 template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
 
+    def test_template_exact_inventory_rejects_extra_paths_and_duplicate_members(self):
+        capsule = "modules/control.mod"
+        member = "module.ifo"
+        layout = {
+            "files": [capsule],
+            "capsule_members": {capsule: [member]},
+            "resource_cardinalities": {},
+        }
+        manifest = {capsule: "0" * 64}
+        exported = mock.Mock(returncode=0)
+        cases = (
+            ("unexpected files", {**manifest, "override/extra.2da": "1" * 64}, layout),
+            ("unexpected archives", manifest, {
+                **layout, "capsule_members": {capsule: [member], "modules/extra.mod": []},
+            }),
+            ("archive inventory differs", manifest, {
+                **layout, "capsule_members": {capsule: [member, member]},
+            }),
+        )
+        with mock.patch.object(template_install.subprocess, "run", return_value=exported):
+            exported.stdout = json.dumps(layout).encode()
+            digest = template_install.verify_projected_inventory(
+                Path("kq"), Path("game"), layout, manifest, exact_inventory=True,
+            )
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            for message, files, captured in cases:
+                with self.subTest(message=message):
+                    exported.stdout = json.dumps(captured).encode()
+                    with self.assertRaisesRegex(ValueError, message):
+                        template_install.verify_projected_inventory(
+                            Path("kq"), Path("game"), layout, files, exact_inventory=True,
+                        )
+
     def test_template_inventory_requires_exact_resource_cardinalities(self):
         layout = {
             "files": [],
