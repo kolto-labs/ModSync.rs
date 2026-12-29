@@ -760,6 +760,9 @@ def install_gui(args, work, game, guide, archive, log):
     toml_guide = work / "guide.toml"
     run_logged([args.modsync, "convert", guide, toml_guide], work / "convert.log")
     report = work / "gui-report.json"
+    timeout = args.desktop_timeout_seconds
+    if timeout is None:
+        timeout = 420 if args.structured_fixture else 180
     backend = ["--patcher-engine", args.patcher_engine]
     if args.patcher is not None:
         backend += ["--patcher", args.patcher]
@@ -781,7 +784,7 @@ def install_gui(args, work, game, guide, archive, log):
             report,
             "--complete-guide",
             "--timeout",
-            "420" if args.structured_fixture else "180",
+            str(timeout),
             *backend,
         ],
         log,
@@ -1031,6 +1034,9 @@ def main() -> None:
     parser.add_argument("--game", required=True, choices=("k1", "k2"))
     parser.add_argument("--mode", choices=("cli", "gui"), default="cli")
     parser.add_argument("--work-dir", required=True, type=Path)
+    parser.add_argument(
+        "--desktop-timeout-seconds", type=int, help="Override the full-stock desktop deadline"
+    )
     parser.add_argument("--layout", type=Path, help="projected kq fixture inventory JSON")
     parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
     parser.add_argument("--exact-inventory", action="store_true", help="require the complete projected inventory")
@@ -1041,6 +1047,10 @@ def main() -> None:
     )
     parser.add_argument("--patcher", type=Path, help="pinned HoloPatcher resources")
     args = parser.parse_args()
+    if args.desktop_timeout_seconds is not None and (
+        args.mode != "gui" or not args.exact_inventory or not 0 < args.desktop_timeout_seconds < 604800
+    ):
+        parser.error("--desktop-timeout-seconds requires exact desktop inventory and a positive duration under one week")
     if args.structured_fixture and args.layout is None:
         parser.error("--structured-fixture requires --layout")
     if args.exact_inventory and not args.structured_fixture:
