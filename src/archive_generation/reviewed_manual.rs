@@ -1468,7 +1468,7 @@ fn verify_native_members(
         64 * 1024 * 1024
     };
     bounded.max_expanded_bytes = Some(options.max_expanded_bytes.unwrap_or(limit).min(limit));
-    let entries = archive::unpack(
+    let entries = archive::unpack_closed(
         &root.join(&pin.filename),
         Path::new(&pin.filename),
         &bounded,
@@ -1521,7 +1521,10 @@ fn verify_native_members(
             ini_count += 1;
             if community {
                 ensure!(
-                    entry.file.as_file().metadata()?.len() <= 2 * 1024 * 1024,
+                    crate::paths::open_regular_read(entry.file.path())?
+                        .metadata()?
+                        .len()
+                        <= 2 * 1024 * 1024,
                     "Community Patch INI exceeds bound"
                 );
                 let body = std::fs::read(entry.file.path())?;

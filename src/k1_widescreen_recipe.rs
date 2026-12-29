@@ -215,7 +215,7 @@ fn acquire(
             snapshot.write_all(&bytes)?;
             snapshot.flush()?;
             let entries =
-                archive::unpack(snapshot.path(), Path::new(filename), &bounded, cancelled)?;
+                archive::unpack_closed(snapshot.path(), Path::new(filename), &bounded, cancelled)?;
             ensure!(
                 entries.len() <= 10000,
                 "K1 archive member count exceeds bound"

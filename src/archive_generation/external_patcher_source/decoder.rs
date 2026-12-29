@@ -73,7 +73,7 @@ pub(super) fn decode_slot(
     }
     let mut seen = BTreeSet::new();
     let mut expanded = 0u64;
-    for item in archive::unpack(snapshot, Path::new(&pin.filename), &bounded, cancelled)? {
+    for item in archive::unpack_closed(snapshot, Path::new(&pin.filename), &bounded, cancelled)? {
         check(cancelled)?;
         let name = item
             .path
