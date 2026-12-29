@@ -58,6 +58,38 @@ class WorkflowGraph(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Projected archive directories are missing.*lips/empty.mod"):
                 template_install.verify_projected_inventory(Path("kq"), Path("game"), layout, manifest)
 
+    def test_authored_inventory_adds_expectations_without_shadowing_stock(self):
+        stock = "modules/base.rim"
+        authored = "modules/study.mod"
+        stock_member = f"{stock}/module.ifo"
+        authored_member = f"{authored}/module.ifo"
+        shape = {"gff_lists": {"/Root/Mod_Area_list": 1}}
+        layout = {
+            "files": [stock],
+            "capsule_members": {stock: ["module.ifo"]},
+            "resource_cardinalities": {stock_member: shape},
+        }
+        scenario = {
+            "paths": [authored],
+            "bif_members": {},
+            "capsule_members": {authored: ["module.ifo"]},
+            "resource_cardinalities": {authored_member: shape},
+        }
+        expected = template_install.expected_inventory_with_authored_base(layout, scenario)
+        self.assertEqual(expected["files"], [stock, authored])
+        self.assertEqual(set(expected["capsule_members"]), {stock, authored})
+        self.assertEqual(set(expected["resource_cardinalities"]), {stock_member, authored_member})
+        self.assertEqual(layout["files"], [stock])
+        for field, conflict in (
+            ("paths", [stock.upper()]),
+            ("capsule_members", {stock.upper(): ["module.ifo"]}),
+            ("resource_cardinalities", {stock_member: shape}),
+        ):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "conflicting"):
+                template_install.expected_inventory_with_authored_base(
+                    layout, {**scenario, field: conflict},
+                )
+
     def test_template_exact_inventory_rejects_extra_paths_and_duplicate_members(self):
         capsule = "modules/control.mod"
         member = "module.ifo"

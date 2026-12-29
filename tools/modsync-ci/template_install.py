@@ -416,6 +416,27 @@ def game_manifest(game: Path) -> dict[str, str]:
     }
 
 
+def expected_inventory_with_authored_base(layout: dict, authored: dict) -> dict:
+    """Add an independently captured original scenario to the verification inputs."""
+    original_files = authored.get("paths")
+    if not isinstance(original_files, list) or not all(isinstance(path, str) for path in original_files):
+        raise ValueError("Authored inventory paths must be a list of strings")
+    files = [*layout["files"], *original_files]
+    if len({path.casefold() for path in files}) != len(files):
+        raise ValueError("Authored inventory has conflicting file paths")
+    expected = {"files": files}
+    for field in ("bif_members", "capsule_members", "resource_cardinalities"):
+        additions = authored.get(field)
+        existing = layout.get(field, {} if field != "resource_cardinalities" else None)
+        if not isinstance(additions, dict) or not isinstance(existing, dict):
+            raise ValueError(f"Expected authored and projected {field} objects")
+        records = {**existing, **additions}
+        if len({path.casefold() for path in records}) != len(existing) + len(additions):
+            raise ValueError(f"Authored inventory has conflicting {field} paths")
+        expected[field] = records
+    return expected
+
+
 def verify_projected_inventory(
     kq: Path, game: Path, layout: dict, manifest: dict[str, str], *, exact_path_case: bool = False,
     fixture_resource_paths: frozenset[str] = frozenset(), exact_inventory: bool = False,
@@ -732,6 +753,8 @@ def install(args: argparse.Namespace) -> None:
     command = [args.kq, "init-game", "--game", args.game, "--output", game]
     layout_sha256 = None
     structured_layout = None
+    expected_inventory = None
+    authored_inventory_sha256 = None
     if args.layout is not None:
         layout = work / "fixture-layout.json"
         if args.structured_fixture:
@@ -739,6 +762,14 @@ def install(args: argparse.Namespace) -> None:
             overlay_fixture(source, args.game)
             save_json(layout, source)
             structured_layout = source
+            expected_inventory = source
+            if args.authored_inventory is not None:
+                authored_bytes = args.authored_inventory.read_bytes()
+                authored = json.loads(authored_bytes).get("editions", {}).get(args.game)
+                if not isinstance(authored, dict):
+                    raise ValueError(f"Authored inventory is missing edition {args.game}")
+                expected_inventory = expected_inventory_with_authored_base(source, authored)
+                authored_inventory_sha256 = hashlib.sha256(authored_bytes).hexdigest()
         else:
             layout.write_bytes(args.layout.read_bytes())
         layout_sha256 = digest(layout)
@@ -768,10 +799,10 @@ def install(args: argparse.Namespace) -> None:
         ])
     inventory_sha256 = (
         verify_projected_inventory(
-            args.kq, game, structured_layout, manifest, exact_path_case=args.exact_layout_case,
+            args.kq, game, expected_inventory, manifest, exact_path_case=args.exact_layout_case,
             fixture_resource_paths=fixture_resource_paths, exact_inventory=args.exact_inventory,
         )
-        if structured_layout is not None else None
+        if expected_inventory is not None else None
     )
 
     before = camera_table(args.kq, game)
@@ -913,6 +944,8 @@ def install(args: argparse.Namespace) -> None:
 
     if inventory_sha256 is not None:
         receipt["projected_inventory_sha256"] = inventory_sha256
+    if authored_inventory_sha256 is not None:
+        receipt["authored_inventory_sha256"] = authored_inventory_sha256
     if desktop_receipt is not None:
         receipt["desktop_completion_receipt_sha256"] = desktop_receipt
     if layout_sha256 is not None:
@@ -931,6 +964,7 @@ def main() -> None:
     parser.add_argument("--layout", type=Path, help="projected kq fixture inventory JSON")
     parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
     parser.add_argument("--exact-inventory", action="store_true", help="require the complete projected inventory")
+    parser.add_argument("--authored-inventory", type=Path, help="independent inventory of the original scenario")
     parser.add_argument("--exact-layout-case", action="store_true", help="require the physical spelling of listed paths")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
@@ -941,6 +975,8 @@ def main() -> None:
         parser.error("--structured-fixture requires --layout")
     if args.exact_inventory and not args.structured_fixture:
         parser.error("--exact-inventory requires --structured-fixture")
+    if args.exact_inventory != (args.authored_inventory is not None):
+        parser.error("--exact-inventory and --authored-inventory must be used together")
     if args.exact_layout_case and not args.structured_fixture:
         parser.error("--exact-layout-case requires --structured-fixture")
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
@@ -949,6 +985,8 @@ def main() -> None:
     args.modsync = args.modsync.resolve(strict=True)
     if args.layout is not None:
         args.layout = args.layout.resolve(strict=True)
+    if args.authored_inventory is not None:
+        args.authored_inventory = args.authored_inventory.resolve(strict=True)
     if args.patcher is not None:
         args.patcher = args.patcher.resolve(strict=True)
     install(args)
