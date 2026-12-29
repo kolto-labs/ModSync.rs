@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import zipfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,9 @@ COMPILED_TEXT = "Original compiler fixture."
 FIXTURE_ARE = "fixture_area.are"
 FIXTURE_GIT = "fixture_area.git"
 FIXTURE_DLG = "fixture_talk.dlg"
+FIXTURE_GFF_MEMBERS = (
+    "module.ifo", FIXTURE_ARE, FIXTURE_GIT, FIXTURE_DLG, "fixture_crate.utp", "fixture_second.utp",
+)
 FIXTURE_LINE = b"An original patch caption."
 TLK_HEADER = struct.Struct("<8sIII")
 TLK_RECORD = struct.Struct("<I16sIIIII")
@@ -415,21 +419,69 @@ def game_manifest(game: Path) -> dict[str, str]:
     }
 
 
+def expected_inventory_with_authored_base(layout: dict, authored: dict) -> dict:
+    """Add an independently captured original scenario to the verification inputs."""
+    original_files = authored.get("paths")
+    if not isinstance(original_files, list) or not all(isinstance(path, str) for path in original_files):
+        raise ValueError("Authored inventory paths must be a list of strings")
+    files = [*layout["files"], *original_files]
+    if len({path.casefold() for path in files}) != len(files):
+        raise ValueError("Authored inventory has conflicting file paths")
+    expected = {"files": files}
+    for field in ("bif_members", "capsule_members", "resource_cardinalities"):
+        additions = authored.get(field)
+        existing = layout.get(field, {} if field != "resource_cardinalities" else None)
+        if not isinstance(additions, dict) or not isinstance(existing, dict):
+            raise ValueError(f"Expected authored and projected {field} objects")
+        records = {**existing, **additions}
+        if len({path.casefold() for path in records}) != len(existing) + len(additions):
+            raise ValueError(f"Authored inventory has conflicting {field} paths")
+        expected[field] = records
+
+    # The authored Study module references the index of camera table row label 1.
+    labels = layout.get("bif_table_shapes", {}).get("camerastyle.2da", {}).get("row_labels", [])
+    camera_index = labels.index("1") if "1" in labels else len(labels)
+    for path, shape in authored["resource_cardinalities"].items():
+        if path.casefold() == f"{MODULE}/{AREA}":
+            fields = shape.get("gff_fields", {})
+            if fields.get("/Root/CameraStyle", {}).get("type") != "Int":
+                raise ValueError("Authored Study area inventory must define an Int CameraStyle")
+            expected["resource_cardinalities"][path] = {
+                **shape,
+                "gff_fields": {**fields, "/Root/CameraStyle": {"type": "Int", "value": camera_index}},
+            }
+    return expected
+
+
 def verify_projected_inventory(
     kq: Path, game: Path, layout: dict, manifest: dict[str, str], *, exact_path_case: bool = False,
+    fixture_resource_paths: frozenset[str] = frozenset(), exact_inventory: bool = False,
 ) -> str:
     present = {path.casefold() for path in manifest}
     missing_files = {path.casefold() for path in layout["files"]} - present
     missing_data = sorted(path for path in missing_files if Path(path).suffix not in RETAIL_BINARY_EXTENSIONS)
     if missing_data:
         raise ValueError(f"Projected game data files are missing: {missing_data[:5]}")
+    if exact_inventory:
+        expected_data = {
+            path for path in layout["files"] if Path(path).suffix.casefold() not in RETAIL_BINARY_EXTENSIONS
+        }
+        expected_files = expected_data if exact_path_case else {path.casefold() for path in expected_data}
+        actual_files = set(manifest) if exact_path_case else present
+        if len(present) != len(manifest):
+            raise ValueError("Projected installation has duplicate case-insensitive file paths")
+        extra_files = sorted(actual_files - expected_files)
+        if extra_files:
+            raise ValueError(f"Projected installation has unexpected files: {extra_files[:5]}")
     if exact_path_case:
         wrong_case = sorted(
             path for path in layout["files"] if path not in manifest and path.casefold() in present
         )
         if wrong_case:
             raise ValueError(f"Projected game paths have incorrect case: {wrong_case[:5]}")
+
     archive_fields = ("bif_members", "capsule_members")
+
     def archive_paths(inventory: dict) -> set[tuple[str, str]]:
         return {
             (field, path.casefold())
@@ -439,14 +491,14 @@ def verify_projected_inventory(
 
     projected_archives = archive_paths(layout)
 
-    def entries(inventory: dict) -> set[tuple[str, str]]:
-        return {
+    def entries(inventory: dict) -> Counter[tuple[str, str]]:
+        return Counter(
             (path.casefold(), name.casefold() if field == "bif_members" else name)
             for field in archive_fields
             for path, members in inventory.get(field, {}).items()
             if (field, path.casefold()) in projected_archives
             for name in members
-        }
+        )
 
     expected = entries(layout)
     exported = subprocess.run(
@@ -455,14 +507,25 @@ def verify_projected_inventory(
     if exported.returncode:
         raise ValueError("kq could not export the generated archive inventory")
     inventory = json.loads(exported.stdout)
-    missing_archives = projected_archives - archive_paths(inventory)
+    indexed_archives = archive_paths(inventory)
+    missing_archives = projected_archives - indexed_archives
     if missing_archives:
         raise ValueError(f"Projected archive directories are missing: {sorted(missing_archives)[:5]}")
+    if exact_inventory:
+        extra_archives = indexed_archives - projected_archives
+        if extra_archives:
+            raise ValueError(f"Projected installation has unexpected archives: {sorted(extra_archives)[:5]}")
+        if len(indexed_archives) != sum(len(inventory.get(field, {})) for field in archive_fields):
+            raise ValueError("Projected installation has duplicate case-insensitive archive paths")
     observed = entries(inventory)
     if observed != expected:
         raise ValueError(f"Projected archive inventory differs. "
-                         f"Missing: {sorted(expected - observed)[:5]}; extra: {sorted(observed - expected)[:5]}")
+                         f"Missing: {sorted((expected - observed).items())[:5]}; "
+                         f"extra: {sorted((observed - expected).items())[:5]}")
     expected_cardinalities = layout.get("resource_cardinalities")
+    if exact_inventory and not isinstance(expected_cardinalities, dict):
+        raise ValueError("Exact projected inventory requires expected resource cardinalities")
+    fixture_cardinalities = {}
     if expected_cardinalities is not None:
         if not isinstance(expected_cardinalities, dict):
             raise ValueError("Projected resource cardinalities must be an object")
@@ -472,7 +535,10 @@ def verify_projected_inventory(
         expected_paths = set(expected_cardinalities)
         observed_paths = set(observed_cardinalities)
         missing_paths = sorted(expected_paths - observed_paths)
-        extra_paths = sorted(observed_paths - expected_paths)
+        # A named fixture path still has to match exactly when it is also stock.
+        fixture_paths = (observed_paths - expected_paths) & fixture_resource_paths if not exact_inventory else set()
+        extra_paths = sorted(observed_paths - expected_paths - fixture_paths)
+        fixture_cardinalities = {path: observed_cardinalities[path] for path in sorted(fixture_paths)}
         changed_paths = sorted(
             path for path in expected_paths & observed_paths
             if observed_cardinalities[path] != expected_cardinalities[path]
@@ -485,11 +551,15 @@ def verify_projected_inventory(
             )
     evidence = {
         "archive_directories": sorted(projected_archives),
-        "archive_members": sorted(observed),
+        "archive_members": sorted(observed.elements()),
         "missing_retail_binaries": sorted(missing_files),
     }
     if expected_cardinalities is not None:
         evidence["resource_cardinalities"] = expected_cardinalities
+        if fixture_cardinalities:
+            evidence["fixture_resource_cardinalities"] = fixture_cardinalities
+    if exact_inventory:
+        evidence["exact_inventory"] = True
     if exact_path_case:
         evidence["exact_projected_paths"] = sorted(path for path in layout["files"] if path in manifest)
     return hashlib.sha256(json.dumps(evidence, separators=(",", ":")).encode("utf-8")).hexdigest()
@@ -700,6 +770,8 @@ def install(args: argparse.Namespace) -> None:
     command = [args.kq, "init-game", "--game", args.game, "--output", game]
     layout_sha256 = None
     structured_layout = None
+    expected_inventory = None
+    authored_inventory_sha256 = None
     if args.layout is not None:
         layout = work / "fixture-layout.json"
         if args.structured_fixture:
@@ -707,6 +779,19 @@ def install(args: argparse.Namespace) -> None:
             overlay_fixture(source, args.game)
             save_json(layout, source)
             structured_layout = source
+            expected_inventory = source
+            if args.authored_inventory is not None:
+                authored_bytes = args.authored_inventory.read_bytes()
+                authored = json.loads(authored_bytes).get("editions", {}).get(args.game)
+                if not isinstance(authored, dict):
+                    raise ValueError(f"Authored inventory is missing edition {args.game}")
+                expected_inventory = expected_inventory_with_authored_base(source, authored)
+                fixture = fixture_layout_path(FIXTURE_MODULE, source["files"])
+                fixture_gff = {f"{fixture}/{member}" for member in FIXTURE_GFF_MEMBERS}
+                omitted_fixture_gff = fixture_gff - expected_inventory["resource_cardinalities"].keys()
+                if omitted_fixture_gff:
+                    raise ValueError(f"Exact inventory is missing structured fixture shapes: {sorted(omitted_fixture_gff)}")
+                authored_inventory_sha256 = hashlib.sha256(authored_bytes).hexdigest()
         else:
             layout.write_bytes(args.layout.read_bytes())
         layout_sha256 = digest(layout)
@@ -722,11 +807,22 @@ def install(args: argparse.Namespace) -> None:
         raise ValueError("kq did not report the requested fixture layout")
     manifest = game_manifest(game)
     save_json(work / "baseline-manifest.json", manifest)
+    fixture_resource_paths = frozenset()
+    if not args.exact_inventory and structured_layout is not None and "resource_cardinalities" in structured_layout:
+        study = generated_fixture_path(MODULE, manifest)
+        fixture = generated_fixture_path(FIXTURE_MODULE, manifest)
+        gui_suffix = "_p" if args.game == "k2" else ""
+        fixture_resource_paths = frozenset([
+            *(f"{study}/{member}" for member in (AREA, "atrium.git", "module.ifo", "study_gate.utt")),
+            *(f"override/{panel}{gui_suffix}.gui" for panel in ("barkbubble", "dialog", "mipc28x6")),
+            *(f"{fixture}/{member}" for member in FIXTURE_GFF_MEMBERS),
+        ])
     inventory_sha256 = (
         verify_projected_inventory(
-            args.kq, game, structured_layout, manifest, exact_path_case=args.exact_layout_case,
+            args.kq, game, expected_inventory, manifest, exact_path_case=args.exact_layout_case,
+            fixture_resource_paths=fixture_resource_paths, exact_inventory=args.exact_inventory,
         )
-        if structured_layout is not None else None
+        if expected_inventory is not None else None
     )
 
     before = camera_table(args.kq, game)
@@ -868,6 +964,8 @@ def install(args: argparse.Namespace) -> None:
 
     if inventory_sha256 is not None:
         receipt["projected_inventory_sha256"] = inventory_sha256
+    if authored_inventory_sha256 is not None:
+        receipt["authored_inventory_sha256"] = authored_inventory_sha256
     if desktop_receipt is not None:
         receipt["desktop_completion_receipt_sha256"] = desktop_receipt
     if layout_sha256 is not None:
@@ -885,6 +983,8 @@ def main() -> None:
     parser.add_argument("--work-dir", required=True, type=Path)
     parser.add_argument("--layout", type=Path, help="projected kq fixture inventory JSON")
     parser.add_argument("--structured-fixture", action="store_true", help="add indexed patch targets to the layout")
+    parser.add_argument("--exact-inventory", action="store_true", help="require the complete projected inventory")
+    parser.add_argument("--authored-inventory", type=Path, help="independent inventory of the original scenario")
     parser.add_argument("--exact-layout-case", action="store_true", help="require the physical spelling of listed paths")
     parser.add_argument(
         "--patcher-engine", required=True, choices=("ody-patcher", "holo-patcher")
@@ -893,6 +993,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.structured_fixture and args.layout is None:
         parser.error("--structured-fixture requires --layout")
+    if args.exact_inventory and not args.structured_fixture:
+        parser.error("--exact-inventory requires --structured-fixture")
+    if args.exact_inventory != (args.authored_inventory is not None):
+        parser.error("--exact-inventory and --authored-inventory must be used together")
     if args.exact_layout_case and not args.structured_fixture:
         parser.error("--exact-layout-case requires --structured-fixture")
     if (args.patcher is not None) != (args.patcher_engine == "holo-patcher"):
@@ -901,6 +1005,8 @@ def main() -> None:
     args.modsync = args.modsync.resolve(strict=True)
     if args.layout is not None:
         args.layout = args.layout.resolve(strict=True)
+    if args.authored_inventory is not None:
+        args.authored_inventory = args.authored_inventory.resolve(strict=True)
     if args.patcher is not None:
         args.patcher = args.patcher.resolve(strict=True)
     install(args)
