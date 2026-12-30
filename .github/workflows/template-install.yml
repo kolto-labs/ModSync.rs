@@ -76,7 +76,7 @@ jobs:
             ':(exclude)tools/modsync-ci/verify_stock_input_bundle.py' \
             ':(exclude)tools/modsync-ci/template_install.py' \
             ':(exclude)tools/modsync-ci/test_fullrun_workflows.py'
-          test "$(git hash-object docs/ci-workflows.md)" = "828c679d929849fa3eb24a1564591ccb134c55f2"
+          test "$(git hash-object docs/ci-workflows.md)" = "431eef278176a52c3e0790bdacdcd07763e9f96f"
           test "$(git hash-object tools/modsync-ci/test_fullrun_workflows.py)" = "c844c2c4a1c70d84868f9f3fee1f33ba0ff5a38c"
           test "$(git hash-object tools/modsync-ci/template_install.py)" = "da456e66b9b6568966d854accb01070be1fa2bbc"
           test "$(git hash-object tools/modsync-ci/verify_stock_input_bundle.py)" = "540cc8f59b2d5aaa54dc437a973e2b23cbabcf75"
