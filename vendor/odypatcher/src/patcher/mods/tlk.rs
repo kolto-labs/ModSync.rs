@@ -10,7 +10,7 @@
 //! `TLKEntry.text_bytes(encoding)` does, and an unencodable character fails
 //! the operation with a `UnicodeEncodeError`.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::super::config::Game;
@@ -28,6 +28,7 @@ const DEFAULT_ENTRY_FLAGS: u32 = 0x0007;
 const FLAG_SKIPPED: u32 = 0x8000;
 const FLAG_TEXT_PRESENT: u32 = 0x0001;
 const FLAG_SOUND_PRESENT: u32 = 0x0002;
+const FLAG_SOUND_LENGTH_PRESENT: u32 = 0x0004;
 const FILE_HEADER_SIZE: usize = 20;
 /// `Language.ENGLISH`.
 const LANGUAGE_ENGLISH: u32 = 0;
@@ -441,7 +442,14 @@ fn entry_replace(entry: &mut TlkEntry, text: Option<&str>, sound_resref: Option<
     }
     if let Some(sound) = sound_resref {
         entry.sound_resref = *sound;
-        set_flag(&mut entry.flags, FLAG_SOUND_PRESENT, resref_is_set(sound));
+        let has_sound = resref_is_set(sound);
+        set_flag(&mut entry.flags, FLAG_SOUND_PRESENT, has_sound);
+        if !has_sound {
+            // Empty-sound replacements must not leave a stale length flag/value
+            // (e.g. flags = 0x0005) that would break `EntryKey` deduplication.
+            set_flag(&mut entry.flags, FLAG_SOUND_LENGTH_PRESENT, false);
+            entry.sound_length = 0.0;
+        }
     }
     if text.is_some() || sound_resref.is_some() {
         set_flag(&mut entry.flags, FLAG_SKIPPED, false);
@@ -593,14 +601,28 @@ impl MergeTLK {
             .map(|key| &source_cache[key])
             .collect();
 
-        // Encode all source keys first. An invalid edit cannot leave half a merge.
-        let source_len = sources[0].len();
-        let source_keys: Vec<Vec<EntryKey>> = (0..source_len)
+        // Collect distinct referenced source stringrefs in deterministic
+        // `strref_mappings` order so unmapped `append.tlk` rows are not appended.
+        // Every `source_stringref` was already bounds-checked above.
+        let mut seen_sources: HashSet<usize> = HashSet::new();
+        let source_indices: Vec<usize> = self
+            .strref_mappings
+            .values()
+            .filter_map(|&source_stringref| {
+                let idx = source_stringref as usize;
+                seen_sources.insert(idx).then_some(idx)
+            })
+            .collect();
+
+        // Encode referenced source keys first. An invalid edit cannot leave half a merge.
+        let source_keys: Vec<(usize, Vec<EntryKey>)> = source_indices
+            .into_iter()
             .map(|i| {
-                sources
+                let key = sources
                     .iter()
                     .map(|table| entry_key(&table.file.entries()[i]))
-                    .collect()
+                    .collect();
+                (i, key)
             })
             .collect();
         let mut destinations: HashMap<Vec<EntryKey>, usize> = HashMap::new();
@@ -614,7 +636,7 @@ impl MergeTLK {
         }
 
         let mut resolved: HashMap<usize, usize> = HashMap::new();
-        for (i, key) in source_keys.into_iter().enumerate() {
+        for (i, key) in source_keys {
             let destination = match destinations.get(&key) {
                 Some(&existing) => existing,
                 None => {
@@ -773,8 +795,13 @@ impl ModifyTLK {
                     self.token_id
                 )));
             }
+            // `.tlk` `ReplaceFile` rows only pass `sound_resref` when non-empty so
+            // text-only replacements preserve existing vanilla voiceovers.
+            // Inline INI `Sound=` passes its explicit ResRef even when empty,
+            // allowing `Sound=` to clear the voiceover and sound flags/length.
             let sound: Option<[u8; 16]> = match &source_entry {
-                Some(entry) => Some(entry.sound_resref),
+                Some(entry) if resref_is_set(&entry.sound_resref) => Some(entry.sound_resref),
+                Some(_) => None,
                 None if self.sound_set => Some(resref_to_bytes(&self.sound)),
                 None => None,
             };
