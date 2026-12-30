@@ -136,7 +136,7 @@ impl VanillaContract {
                 )?;
             }
         }
-        for entry in archive::unpack(&archive_path, filename, &bounded, cancelled)? {
+        for entry in archive::unpack_closed(&archive_path, filename, &bounded, cancelled)? {
             check(cancelled)?;
             let output = staged.path().join(&entry.path);
             if let Some(parent) = output.parent() {
@@ -441,7 +441,7 @@ pub(crate) fn admit_vanilla(
             "Galaxy archive kind or duplicate differs"
         );
     }
-    let entries = archive::unpack(&archive_path, &filename, &bounded, cancelled)?;
+    let entries = archive::unpack_closed(&archive_path, &filename, &bounded, cancelled)?;
     let mut files = BTreeSet::new();
     for entry in entries {
         let name = entry

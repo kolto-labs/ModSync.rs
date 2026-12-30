@@ -4094,6 +4094,17 @@ flag. These are explicit Rust admission limits; metadata parsing does not grant
 installation permission. See [metadata bounds](docs/parity/fomod-metadata-bounds.md).
 Production and behavioral evidence are recorded separately in the gate receipt.
 
+### Bounded scratch handles for K1 widescreen and archive-recipe unpacking
+
+K1 widescreen binding, Galaxy Map verification and staging, archive inference,
+reviewed manual, external patcher source, and source-plan patcher decoders now
+close each scratch member after decoding (`archive::unpack_closed`) and reopen
+members on demand instead of holding an open descriptor per archive member.
+Archive identity, member-count, and expanded-size limits remain unchanged, and
+multi-thousand-member archives such as `k1hrm-1.5.7z` stay within default
+`RLIMIT_NOFILE=1024`. (`source_plan_namespace.rs` stays byte-identical to
+preserve existing `program_authority()` digests on already-bound guides.)
+
 ### Bounded cleanup and filename inventory
 
 Cleanup now retains original selected names, uses pinned invariant token casing

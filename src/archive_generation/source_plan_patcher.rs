@@ -1898,7 +1898,7 @@ fn derive(
             }
         }
     }
-    let decoded = archive::unpack(
+    let decoded = archive::unpack_closed(
         snapshot.path(),
         Path::new(&entry.archive),
         &bounded,

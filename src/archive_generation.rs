@@ -380,7 +380,7 @@ pub fn generate_from_archive(
         add_step(component, instruction("DelDuplicate", vec![], "", ".tpc"));
         return Ok(true);
     }
-    let entries = match archive::unpack(path, path, options, cancelled) {
+    let entries = match archive::unpack_closed(path, path, options, cancelled) {
         Ok(entries) => entries,
         Err(_) if extension.eq_ignore_ascii_case("exe") && !cancelled.load(Ordering::Relaxed) => {
             // C# treats an EXE that cannot be opened as an archive as an
