@@ -39,6 +39,14 @@ The manually dispatched `full` and `install` operations in `fullrun.yml`
 qualify the pinned retail guides, including their exact-executable
 checks, desktop route, and mod-packaged installer route.
 
+## Configured SOCKS5 fallback
+
+Automatic acquisition considers the SOCKS5 fallback only when an operator
+configures its list URL. Stored transport history cannot authorize contacting
+proxy endpoints. An explicitly configured proxy pool checks its named endpoints
+before loading its fallback list. An available endpoint or an exhausted attempt
+budget ends selection.
+
 ## Acquisition identity and sharing fixes — 2026-12-08
 
 Metadata discovery uses only the selected transport's trackers. Nexus file/version
@@ -1600,8 +1608,8 @@ so an option that followed a skipped one gets a new GUID.
 
 ## Corrected drafting on request, 2026-11-23 UTC
 
-An explicit interactive request to draft from prose via the desktop "Draft instructions
-from prose" button uses a corrected reading (`draft::generate_corrected`).
+The desktop "Draft instructions from prose" button and
+`convert --draft-corrected` use corrected drafting (`draft::generate_corrected`).
 `convert --parse-directions`, load-time drafting (desktop file-open, CLI
 install/validate, `fetch-downloads`), and every reviewed-recipe binding keep
 `draft::generate`, which preserves the pinned C# output byte for byte. Reviewed recipes
