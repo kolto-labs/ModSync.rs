@@ -5670,8 +5670,11 @@ Fresh settings use that linked library. Engine construction bypasses executable
 discovery for OdyPatcher with no configured path, including executables on PATH
 or in packaged resources. Saved preferences are retained. Empty or whitespace-only
 legacy executable settings now follow the same default as a cleared desktop
-field. An explicit `--patcher` still selects an external executable and requires
-process trust. An unavailable configured path now includes the requested path
+field. A binary supplied directly to `install --patcher` authorizes that
+binary for `Patcher` steps when it resolves outside the game, mods and recovery
+trees. Guide-authored programs, mod-packaged patchers and saved or discovered
+external patchers still require `--allow-processes`. An unavailable configured
+path includes the requested path
 and underlying filesystem cause in its diagnostic.
 
 The CLI help, README and published documentation describe the linked default,
@@ -5701,3 +5704,12 @@ guide component matches `--add-category` and is named in `--deselect`, the order
 of those flags determines the final selection, just as it does for `install`.
 The checkpoint store still verifies the committed prefix before replaying the
 rest of the guide.
+
+### Operator-selected HoloPatcher CLI install logs
+
+The bounded stdout and stderr receipt is retained beside the game in the
+ModSync recovery directory, with the component, step and checkpoint operation
+ID when available. ModSync still validates a fresh file log when present. When
+neither file exists, the stdout log requires HoloPatcher's zero-error completion
+summary, a successful exit, and process settlement. Failed runs retain
+diagnostics and follow the same checkpoint recovery requirements.
