@@ -39,6 +39,43 @@ The manually dispatched `full` and `install` operations in `fullrun.yml`
 qualify the pinned retail guides, including their exact-executable
 checks, desktop route, and mod-packaged installer route.
 
+## Desktop sharing controls
+
+On Linux X11 or XWayland, **Use the system tray while sharing** enables a
+StatusNotifier item on desktops with a registered host. Its menu shows current
+sharing status and provides Open, Pause, Resume and Quit. Closing during an
+eligible transfer hides the window. Losing the tray host restores it. Protected
+jobs and unsaved changes require confirmation before quitting.
+
+Existing profiles retain their taskbar preference. Tray mode requires an
+explicit opt-in. Native Wayland retains taskbar minimization.
+
+Windows now has a source implementation of the same explicit tray opt-in,
+sharing status, and Open/Pause/Resume/Quit menu. It uses a dedicated Win32 message
+loop and `Shell_NotifyIconW` version 4, restores keyboard focus via
+`NIM_SETFOCUS` on menu cancellation, and uses pointer-width-safe
+`SetWindowLongPtrW` storage for both 32-bit and 64-bit Windows targets. Hiding
+requires successful registration; registration or update failure leaves or
+restores the application window. Explorer's `TaskbarCreated` broadcast restores a
+hidden window before attempting registration again. A native timer also checks
+the registered icon while egui is hidden. Menu actions restore the HWND directly
+and pass through the existing sharing and protected-close policy. Disabling the
+setting restores the window and removes the icon. The packaged application icon
+is used when available; ordinary Cargo builds fall back to the Windows
+application icon. Windows may place the icon in its notification-area overflow
+according to the user's OS settings. These are implementation boundaries, not
+completed native acceptance: Windows cross-compilation (when MinGW/MSVC is
+absent on the host) and native Windows session acceptance (menu interaction,
+hide/restore, Explorer restart, registration failure, protected quit, and opt-in
+persistence) remain unverified locally.
+
+macOS now has an opt-in **Show sharing controls in the menu bar** setting that
+uses AppKit's `NSStatusBar` with Open, Pause, Resume and Quit. Closing an
+eligible window still minimizes to the Dock so ModSync stays reachable if the
+menu bar is full. Disabling the setting removes the status item. Native macOS
+compilation and native macOS menu interaction still require verification on
+macOS.
+
 ## Configured SOCKS5 fallback
 
 Automatic acquisition considers the SOCKS5 fallback only when an operator
