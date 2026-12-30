@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from urllib.parse import urlsplit, urlunsplit
 
 import cache
 import evidence_receipt
@@ -23,6 +24,36 @@ import live_output
 import repo_identity
 
 HERE = Path(__file__).resolve().parent
+
+
+def _canonical_mod_page_url(raw):
+    """Return the provider landing page used for a stable component identity."""
+    text = str(raw).strip()
+    parsed = urlsplit(text)
+    host = (parsed.hostname or "").lower()
+    segments = [part for part in parsed.path.split("/") if part]
+    if parsed.scheme.lower() == "nxm" and len(segments) >= 4 and segments[0].lower() == "mods":
+        domain, mod_id = parsed.netloc.lower(), segments[1]
+        if domain and mod_id.isdigit() and segments[2].lower() == "files" and segments[3].isdigit():
+            return f"https://nexusmods.com/{domain}/mods/{mod_id}"
+    if (host == "nexusmods.com" or host.endswith(".nexusmods.com")) and len(segments) >= 3:
+        if segments[1].lower() == "mods" and segments[0].isalnum() and segments[2].isdigit():
+            return f"https://nexusmods.com/{segments[0].lower()}/mods/{segments[2]}"
+    if (host == "deadlystream.com" or host.endswith(".deadlystream.com")) and len(segments) >= 3:
+        if (segments[0].lower(), segments[1].lower()) == ("files", "file"):
+            mod_id = segments[2].split("-", 1)[0]
+            if mod_id.isdigit():
+                return f"https://deadlystream.com/files/file/{mod_id}"
+    return urlunsplit((parsed.scheme.lower(), host, parsed.path.rstrip("/"), parsed.query, ""))
+
+
+def _mod_page_guid(raw):
+    digest = bytearray(hashlib.sha256(
+        b"modsync-mod-page-guid-v1:" + _canonical_mod_page_url(raw).encode("utf-8")
+    ).digest()[:16])
+    digest[6] = (digest[6] & 0x0F) | 0x80
+    digest[8] = (digest[8] & 0x3F) | 0x80
+    return str(uuid.UUID(bytes=bytes(digest)))
 
 
 def checked(command, log, env=None, pass_fds=()):
@@ -336,7 +367,7 @@ def _acquire_archives(args, scope, guide_file, temp, work, modsync_cmd, workers=
     components = []
     for item in acquirable:
         components.append({
-            "Guid": str(uuid.uuid5(uuid.NAMESPACE_URL, item["id"])),
+            "Guid": _mod_page_guid(item["url"]),
             "Name": item["id"][:16],
             "Author": "Guide",
             "Category": [],

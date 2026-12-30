@@ -221,6 +221,75 @@ pub fn canonical_url(raw: &str) -> String {
     text
 }
 
+/// Return the stable landing-page identity for a mod resource.
+///
+/// A page identifies the mod across releases.  A pinned download URL remains in
+/// `canonical_url` and therefore continues to identify one immutable artifact for
+/// the resource index and its torrent/info-hash metadata.  Provider selectors such
+/// as Nexus `file_id` and DeadlyStream revision queries are deliberately removed
+/// only for this page-level identity.
+pub fn canonical_page_url(raw: &str) -> String {
+    let canonical = canonical_url(raw);
+    let Ok(parsed) = reqwest::Url::parse(&canonical) else {
+        return canonical;
+    };
+    let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let segments: Vec<_> = parsed
+        .path_segments()
+        .map(|parts| parts.filter(|part| !part.is_empty()).collect())
+        .unwrap_or_default();
+    if (host == "nexusmods.com" || host.ends_with(".nexusmods.com"))
+        && segments.len() >= 3
+        && segments[1].eq_ignore_ascii_case("mods")
+        && segments[0].chars().all(|c| c.is_ascii_alphanumeric())
+        && segments[2].chars().all(|c| c.is_ascii_digit())
+    {
+        return format!(
+            "https://nexusmods.com/{}/mods/{}",
+            segments[0].to_ascii_lowercase(),
+            segments[2]
+        );
+    }
+    if (host == "deadlystream.com" || host.ends_with(".deadlystream.com"))
+        && segments.len() >= 3
+        && segments[0].eq_ignore_ascii_case("files")
+        && segments[1].eq_ignore_ascii_case("file")
+        && segments[2]
+            .split('-')
+            .next()
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        let id = segments[2].split('-').next().unwrap();
+        return format!("https://deadlystream.com/files/file/{id}");
+    }
+    canonical
+}
+
+/// Deterministically assign the component GUID for a mod landing page.
+///
+/// The domain-separated digest keeps this identity independent from the exact
+/// archive bytes, filename, and version-specific URL selectors used by P2P.
+pub fn mod_page_guid(raw: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"modsync-mod-page-guid-v1:");
+    hash.update(canonical_page_url(raw).as_bytes());
+    let mut bytes: [u8; 16] = hash.finalize()[..16].try_into().expect("digest length");
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex = bytes
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    )
+}
+
 fn sha256_hex(input: &str) -> String {
     format!("{:x}", Sha256::digest(input.as_bytes()))
 }

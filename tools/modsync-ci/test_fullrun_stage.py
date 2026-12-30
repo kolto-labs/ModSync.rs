@@ -13,6 +13,15 @@ import fullrun_stage as stage
 
 
 class ObjectOwnership(unittest.TestCase):
+    def test_page_guid_is_stable_across_provider_url_variants_and_revisions(self):
+        deadlystream = "https://deadlystream.com/files/file/4242-test-mod/"
+        revision = "http://www.deadlystream.com/files/file/4242-test-mod/?r=1002"
+        nexus = "https://www.nexusmods.com/kotor/mods/4242?tab=files&file_id=101"
+        nxm_revision = "nxm://kotor/mods/4242/files/102?key=ephemeral"
+        self.assertEqual(stage._mod_page_guid(deadlystream), stage._mod_page_guid(revision))
+        self.assertEqual(stage._mod_page_guid(nexus), stage._mod_page_guid(nxm_revision))
+        self.assertNotEqual(stage._mod_page_guid(deadlystream), stage._mod_page_guid(nexus))
+
     def test_artifact_read_owner_is_explicit_and_does_not_relocate_the_run(self):
         env = {"GITHUB_REPOSITORY": "owner/run", "ARTSTORE_REPOSITORY": "legacy/store", "ARTSTORE_TOKEN": "fixture"}
         self.assertEqual(artstore_client.from_environment(env).repo, "legacy/store")
