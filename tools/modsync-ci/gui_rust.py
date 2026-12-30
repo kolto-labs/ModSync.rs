@@ -51,6 +51,7 @@ import time
 import tomllib
 import uuid
 
+import ci_runtime_helpers
 import gui_diag
 import live_output
 
@@ -593,8 +594,7 @@ def drive_semantic(args, private, result, plan, client, deadline, check_time, ma
     result["complete_guide"] = True
 
 
-EXECUTE_RUNNER_PATHS = ("execute_request_dir", "execute_xvfb", "execute_wine",
-                        "execute_wineserver", "execute_wine_prefix")
+EXECUTE_RUNNER_PATHS = ci_runtime_helpers.EXECUTE_RUNNER_PATHS
 
 
 def patcher_arguments(args):
@@ -622,44 +622,11 @@ def patcher_arguments(args):
 
 def execute_runner_arguments(args):
     """Validate explicitly supplied runner paths without creating or changing anything."""
-    supplied = {name: getattr(args, name, None) for name in EXECUTE_RUNNER_PATHS}
-    if not any(value is not None for value in supplied.values()):
-        return []
-    if any(value is None for value in supplied.values()):
-        raise Blocked("execute_runner_requires_all_five_paths")
-    paths = {}
-    for name, value in supplied.items():
-        raw = Path(value).absolute()
-        if ".." in raw.parts or any(path.is_symlink() for path in (raw, *raw.parents)):
-            raise Blocked("execute_runner_symlink_or_noncanonical_path_" + name)
-        path = raw.resolve(strict=True)
-        if name in ("execute_request_dir", "execute_wine_prefix"):
-            if not path.is_dir():
-                raise Blocked("execute_runner_directory_required_" + name)
-        elif not path.is_file() or not os.access(path, os.X_OK):
-            raise Blocked("execute_runner_executable_required_" + name)
-        paths[name] = path
-    request, prefix = paths["execute_request_dir"], paths["execute_wine_prefix"]
-    if prefix == request or not prefix.is_relative_to(request):
-        raise Blocked("execute_wine_prefix_must_be_proper_child_of_request_directory")
-    roots = (args.game_dir.resolve(strict=True), args.archives.resolve(strict=True))
-    for name, path in paths.items():
-        if any(path.is_relative_to(root) or root.is_relative_to(path) for root in roots):
-            raise Blocked("execute_runner_overlaps_game_or_archives_" + name)
-    return [argument for name in EXECUTE_RUNNER_PATHS
-            for argument in ("--" + name.replace("_", "-"), str(paths[name]))]
+    return ci_runtime_helpers.validate_execute_runner_arguments(args, error_cls=Blocked)
 
 
 def strip_ocr_path_prefix(value):
-    text = " ".join(str(value).split())
-    component = text
-    for separator in re.finditer(r":\s+", text):
-        prefix = text[:separator.start()]
-        if re.search(r"/|\\\\|\.\s*modsync|(?:^|\s)[A-Za-z]\s*:", prefix, re.IGNORECASE):
-            candidate = text[separator.end():].strip()
-            if candidate:
-                component = candidate
-    return component
+    return ci_runtime_helpers.strip_ocr_path_prefix(value)
 
 
 def installation_failure_details(lines):

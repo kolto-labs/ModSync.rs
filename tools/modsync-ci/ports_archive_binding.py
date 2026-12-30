@@ -1,6 +1,7 @@
 """Archive binding, source-program resolution, and archive aliasing for ModSync CI."""
 
 from cache import link_key
+from ci_runtime_helpers import ALIAS_UNSAFE_NAME, is_safe_archive_name
 import fullrun_guide_choices
 import hashlib
 import json
@@ -983,7 +984,6 @@ def baseline_applicability(command, source, game, guide, converted, private, rep
 
 
 ALIAS_MOD_DIRECTORY = re.compile(r"<<modDirectory>>[\\/]+", re.IGNORECASE)
-ALIAS_UNSAFE_NAME = re.compile(r"[/\\\x00-\x1f\x7f]")
 ALIAS_STEM_STRIP = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]+')
 ALIAS_STEM_LIMIT = 100
 ALIAS_COLLISION_LIMIT = 50
@@ -992,8 +992,7 @@ ALIAS_RULE_KEYS = frozenset({"heading", "guid", "files", "reason"})
 
 
 def safe_archive_name(name):
-    return (isinstance(name, str) and name == name.strip() and name not in ("", ".", "..")
-            and len(name) <= 255 and not ALIAS_UNSAFE_NAME.search(name))
+    return is_safe_archive_name(name)
 
 
 def load_archive_aliases(game, path=None):
