@@ -28,7 +28,7 @@ mod ui;
 
 #[derive(Parser)]
 #[command(
-    version,
+    version = env!("MODSYNC_VERSION"),
     about = "Install ModSync guides with a Rust desktop app or CLI"
 )]
 struct Cli {

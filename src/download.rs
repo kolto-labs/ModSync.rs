@@ -87,7 +87,7 @@ pub(crate) fn client_with_policy(
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(IDLE_TIMEOUT)
         .redirect(policy)
-        .user_agent(concat!("ModSync/", env!("CARGO_PKG_VERSION")));
+        .user_agent(concat!("ModSync/", env!("MODSYNC_VERSION")));
     if no_proxy {
         builder = builder.no_proxy();
     }

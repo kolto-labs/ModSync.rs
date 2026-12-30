@@ -672,7 +672,7 @@ pub fn verify_archive_derived(
     let verification = Verification {
         reviewer: VERIFIER_NAME.into(),
         kind: VERIFICATION_KIND.into(),
-        tool_version: concat!("ModSync.rs/", env!("CARGO_PKG_VERSION")).into(),
+        tool_version: concat!("ModSync.rs/", env!("MODSYNC_VERSION")).into(),
         archive_sha256: derivation.sha256.to_ascii_lowercase(),
         archive_filename: derivation.filename.clone(),
         replay_digest: format!("{:x}", Sha256::digest(serde_json::to_vec(&expected)?)),
@@ -840,7 +840,7 @@ fn verify_reviewed_manual(
     let verification = Verification {
         reviewer: VERIFIER_NAME.into(),
         kind: VERIFICATION_KIND.into(),
-        tool_version: concat!("ModSync.rs/", env!("CARGO_PKG_VERSION")).into(),
+        tool_version: concat!("ModSync.rs/", env!("MODSYNC_VERSION")).into(),
         archive_sha256,
         archive_filename,
         replay_digest: crate::archive_generation::reviewed_manual::replay_digest(&replayed)?,
@@ -875,7 +875,7 @@ fn verify_vendor_derived(
     let verification = Verification {
         reviewer: VERIFIER_NAME.into(),
         kind: VERIFICATION_KIND.into(),
-        tool_version: concat!("ModSync.rs/", env!("CARGO_PKG_VERSION")).into(),
+        tool_version: concat!("ModSync.rs/", env!("MODSYNC_VERSION")).into(),
         archive_sha256: crate::vendor_installer::SHA256.into(),
         archive_filename: crate::vendor_installer::FILENAME.into(),
         replay_digest: crate::vendor_installer::replay_digest(&replayed)?,
@@ -945,7 +945,7 @@ fn verify_movie_archive_derived(
     let verification = Verification {
         reviewer: VERIFIER_NAME.into(),
         kind: VERIFICATION_KIND.into(),
-        tool_version: concat!("ModSync.rs/", env!("CARGO_PKG_VERSION")).into(),
+        tool_version: concat!("ModSync.rs/", env!("MODSYNC_VERSION")).into(),
         // These legacy summary fields identify the primary archive; the replay
         // digest below commits to the complete independently verified input set.
         archive_sha256: primary.sha256.clone(),
