@@ -31,6 +31,7 @@ for (const node of document.querySelectorAll('[data-repo-slug]')) {
 
 // Appearance: dark by default; remember an explicit reading-mode choice.
 const root = document.documentElement;
+const styleToggles = document.querySelectorAll('[data-site-style-toggle]');
 const toggles = document.querySelectorAll('[data-theme-toggle]');
 const current = () => root.dataset.theme || 'dark';
 function syncToggles() {
@@ -40,7 +41,16 @@ function syncToggles() {
     button.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
     button.title = dark ? 'Light mode' : 'Dark mode';
   }
-  document.querySelector('meta[name="theme-color"]').content = dark ? '#14110d' : '#f5f0e6';
+  const modsync = root.dataset.siteStyle === 'modsync';
+  for (const button of styleToggles) {
+    const label = modsync ? 'Switch to Classic colors' : 'Switch to ModSync colors';
+    button.setAttribute('aria-pressed', String(modsync));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+  const colors = modsync ? ['#f5f5f5', '#000116'] : ['#f5f0e6', '#14110d'];
+  document.querySelector('meta[name="theme-color"]').content = colors[Number(dark)];
+  document.dispatchEvent(new Event('modsync:appearance'));
 }
 for (const button of toggles) {
   button.addEventListener('click', () => {
@@ -48,6 +58,16 @@ for (const button of toggles) {
     root.dataset.theme = next;
     try {
       localStorage.setItem('modsync-site-theme', next);
+    } catch (e) {}
+    syncToggles();
+  });
+}
+for (const button of styleToggles) {
+  button.addEventListener('click', () => {
+    const style = root.dataset.siteStyle === 'modsync' ? 'classic' : 'modsync';
+    root.dataset.siteStyle = style;
+    try {
+      localStorage.setItem('modsync-site-style', style);
     } catch (e) {}
     syncToggles();
   });
