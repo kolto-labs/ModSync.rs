@@ -43,6 +43,9 @@ cargo run --locked --release                         # desktop app
 cargo build --locked --release --no-default-features # CLI only: ./target/release/modsync
 ```
 
+The [Tauri desktop app](desktop/tauri/README.md) uses the same Rust engine
+and has its own build instructions.
+
 Linux needs an X11 or Wayland session with OpenGL support, and file dialogs use the desktop portal. Windows builds need the MSVC C++ tools; macOS needs the Xcode command-line tools. The RAR reader compiles the bundled UnRAR C++ library.
 
 ## Try it on sample folders

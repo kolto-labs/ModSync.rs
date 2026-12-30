@@ -80,6 +80,9 @@ pub struct Settings {
     pub execute_runner: Option<ProvidedInstallerRunner>,
     pub archive: archive::Options,
     pub cancelled: Arc<AtomicBool>,
+    /// While set, checks and installs hold at the next component boundary
+    /// ([`crate::pause`]). Cancellation still stops a held run.
+    pub paused: Arc<AtomicBool>,
 }
 impl Settings {
     pub fn new(mods: &Path, game: &Path) -> Result<Self> {
@@ -93,6 +96,7 @@ impl Settings {
             execute_runner: None,
             archive: archive::Options::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
+            paused: Arc::new(AtomicBool::new(false)),
         })
     }
 }
@@ -535,6 +539,52 @@ fn selection_io_uncertain(error: &std::io::Error) -> bool {
     )
 }
 
+/// Archive listings that selection inspection can reuse across runs, for a
+/// caller (such as the desktop app) that inspects the same mods folder again
+/// and again. An entry is keyed by the archive's file, its name, its stamp
+/// (type, size, modified and created times) and the archive size cap, so a
+/// changed or replaced file is read again. Only definite results are kept: a
+/// listing, or an error that says the archive itself is unusable. Cancelled or
+/// uncertain inspections are never kept.
+#[derive(Default)]
+pub struct ArchiveListingCache {
+    entries: std::sync::Mutex<BTreeMap<PathBuf, CachedListing>>,
+}
+
+struct CachedListing {
+    name: PathBuf,
+    stamp: String,
+    max_expanded_bytes: Option<u64>,
+    listing: std::result::Result<Vec<archive::OriginalEntry>, String>,
+}
+
+impl ArchiveListingCache {
+    fn get(
+        &self,
+        path: &Path,
+        name: &Path,
+        stamp: &str,
+        max_expanded_bytes: Option<u64>,
+    ) -> Option<std::result::Result<Vec<archive::OriginalEntry>, String>> {
+        let entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        entries
+            .get(path)
+            .filter(|cached| {
+                cached.name == name
+                    && cached.stamp == stamp
+                    && cached.max_expanded_bytes == max_expanded_bytes
+            })
+            .map(|cached| cached.listing.clone())
+    }
+
+    fn insert(&self, path: &Path, listing: CachedListing) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_owned(), listing);
+    }
+}
+
 fn selection_inspection_uncertain(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         if cause.is::<SelectionInspectionIncomplete>() {
@@ -633,6 +683,7 @@ pub struct Engine {
     conflicts: Option<crate::conflicts::Tracker>,
     validation_target: Option<(String, String, Option<usize>)>,
     validation_warnings: Vec<crate::validation::DryRunIssue>,
+    archive_listing_cache: Option<Arc<ArchiveListingCache>>,
 }
 
 /// C#'s Environment stage (`InstallationService.ValidateInstallationEnvironmentAsync`)
@@ -726,6 +777,13 @@ pub(crate) fn selected_guid_keys(guide: &Guide) -> BTreeSet<crate::guid::Identit
 }
 
 impl Engine {
+    /// Reuse archive listings from earlier selection inspections of the same
+    /// files (see [`ArchiveListingCache`]).
+    pub fn with_archive_listing_cache(mut self, cache: Arc<ArchiveListingCache>) -> Self {
+        self.archive_listing_cache = Some(cache);
+        self
+    }
+
     /// Opt in without adding required fields to the existing Settings contract.
     pub fn with_component_checkpoints(mut self, enabled: bool) -> Self {
         self.component_checkpoints = enabled;
@@ -873,6 +931,7 @@ impl Engine {
             conflicts: None,
             validation_target: None,
             validation_warnings: Vec::new(),
+            archive_listing_cache: None,
         };
         engine.scan()?;
         Ok(engine)
@@ -1119,15 +1178,43 @@ impl Engine {
                                 let before = selection_file_stamp(path)?;
                                 // Distinguish access failures before a decoder can flatten them.
                                 drop(fs::File::open(path)?);
+                                let max_expanded_bytes = self.settings.archive.max_expanded_bytes;
+                                let cached =
+                                    self.archive_listing_cache.as_ref().and_then(|cache| {
+                                        cache.get(path, &archive_path, &before, max_expanded_bytes)
+                                    });
+                                let mut fresh = None;
                                 let inspected = (|| -> Result<BTreeSet<String>> {
                                     self.settings.roots.check(&destination)?;
-                                    let (entries, _) = archive::list_original_with_size(
-                                        self.files[&key].1.path()?,
-                                        &archive_path,
-                                        &self.settings.archive,
-                                        &self.settings.cancelled,
-                                    )
-                                    .with_context(|| {
+                                    let listed = match cached {
+                                        Some(Ok(entries)) => Ok(entries),
+                                        Some(Err(error)) => Err(anyhow::anyhow!(error)),
+                                        None => {
+                                            let listed = archive::list_original_with_size(
+                                                path,
+                                                &archive_path,
+                                                &self.settings.archive,
+                                                &self.settings.cancelled,
+                                            )
+                                            .map(|(entries, _)| entries);
+                                            // Keep only what a later run would find again.
+                                            fresh = match &listed {
+                                                Ok(entries) => Some(Ok(entries.clone())),
+                                                Err(error)
+                                                    if !selection_inspection_uncertain(error)
+                                                        && !self
+                                                            .settings
+                                                            .cancelled
+                                                            .load(Ordering::Relaxed) =>
+                                                {
+                                                    Some(Err(format!("{error:#}")))
+                                                }
+                                                Err(_) => None,
+                                            };
+                                            listed
+                                        }
+                                    };
+                                    let entries = listed.with_context(|| {
                                         format!("Invalid archive {}", archive_path.display())
                                     })?;
                                     let mut members = BTreeSet::new();
@@ -1142,6 +1229,19 @@ impl Engine {
                                 })();
                                 if selection_file_stamp(path)? != before {
                                     return Err(SelectionInspectionIncomplete.into());
+                                }
+                                if let (Some(cache), Some(listing)) =
+                                    (&self.archive_listing_cache, fresh)
+                                {
+                                    cache.insert(
+                                        path,
+                                        CachedListing {
+                                            name: archive_path.clone(),
+                                            stamp: before.clone(),
+                                            max_expanded_bytes,
+                                            listing,
+                                        },
+                                    );
                                 }
                                 let inspected = match inspected {
                                     Err(error) if selection_inspection_uncertain(&error) => {
@@ -1816,6 +1916,7 @@ impl Engine {
             {
                 continue;
             }
+            self.hold_if_paused(|| {});
             self.validation_target = Some((component.name.clone(), component.guid.clone(), None));
             let component_issue_start = issues.len();
             if component.instructions.is_empty() {
@@ -1916,6 +2017,7 @@ impl Engine {
                 .completed
                 .contains(&crate::guid::key_ascii(&component.guid))
         }) {
+            self.hold_if_paused(|| {});
             // Missing archives and Destination errors are one error per step, as
             // the reference lists them; any other failure stops this component's
             // checks with one error. Warnings show only when there is no error.
@@ -2827,6 +2929,9 @@ impl Engine {
             step: 0,
             message: "Creating recovery snapshot of game and mod directories".into(),
         });
+        self.hold_if_paused(|| {
+            observer.emit(InstallPhase::Paused, "Paused before any change was made")
+        });
         self.check_cancelled()?;
         observer.emit(
             InstallPhase::CreatingSnapshot,
@@ -3051,6 +3156,16 @@ impl Engine {
         Ok(())
     }
 
+    /// Hold here while the run is paused. Only called between components, so a
+    /// pause never leaves a component half applied. `on_hold` runs once before
+    /// waiting, for reporting.
+    fn hold_if_paused(&self, on_hold: impl FnOnce()) {
+        if crate::pause::is_holding(&self.settings.paused, &self.settings.cancelled) {
+            on_hold();
+            crate::pause::hold(&self.settings.paused, &self.settings.cancelled);
+        }
+    }
+
     fn check_cancelled(&self) -> Result<()> {
         ensure!(
             !self.settings.cancelled.load(Ordering::Relaxed),
@@ -3223,6 +3338,15 @@ impl Engine {
         mut progress: Option<&mut InstallObserver<'_>>,
     ) -> Result<()> {
         for (index, c) in ordered.iter().enumerate() {
+            // The install's own simulation preflight is short and writes nothing;
+            // a pause takes effect before the snapshot or between real components.
+            if self.install {
+                self.hold_if_paused(|| {
+                    if let Some(observer) = progress.as_deref_mut() {
+                        observer.emit(InstallPhase::Paused, format!("Paused before: {}", c.name));
+                    }
+                });
+            }
             if self.exact_patcher_prediction
                 && self.filesystem_trace.is_none()
                 && c.instructions.is_empty()
@@ -4711,8 +4835,11 @@ impl Engine {
                 let cancelled = self.settings.cancelled.clone();
                 let mut budget = cleanlist::Budget::new(&cancelled);
                 let mut extensions = BTreeSet::new();
-                for extension in &i.source {
-                    budget.text(extension)?;
+                for source in &i.source {
+                    budget.text(source)?;
+                    // Serialized guides path-prefix their Sources; this action
+                    // interprets each Source as an extension, not a path.
+                    let extension = source.strip_prefix("<<modDirectory>>/").unwrap_or(source);
                     if !cleanlist::blank(extension) {
                         extensions.insert(crate::unicode_case::ordinal_key(extension));
                     }
