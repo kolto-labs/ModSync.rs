@@ -238,7 +238,7 @@ def canonical_gff(data: bytes) -> str | None:
         return None
     if f_off + f_cnt * 12 > len(data) or l_off + l_cnt * 16 > len(data):
         return None
-    if fd_off + fd_cnt > len(data) or fi_off + fi_cnt * 4 > len(data) or li_off + li_cnt * 4 > len(data):
+    if fd_off + fd_cnt > len(data) or fi_off + fi_cnt > len(data) or li_off + li_cnt > len(data):
         return None
 
     def read_fd(rel_off: int, size: int) -> bytes | None:

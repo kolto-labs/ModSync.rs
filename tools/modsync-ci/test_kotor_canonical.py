@@ -96,7 +96,7 @@ def build_gff(fields: list[tuple[str, int, bytes]], *, extra_label_pad: bool = F
         field_indices_cnt = 0
         list_indices_off = field_indices_off
     else:
-        field_indices_cnt = len(fields)
+        field_indices_cnt = len(field_indices)
 
     hdr = bytearray(b"UTC V3.2")
     hdr.extend(struct.pack(
@@ -194,6 +194,60 @@ class KotorCanonicalTests(unittest.TestCase):
         fields_c = list(fields_b)
         fields_c[0] = ("Desc", 5, struct.pack("<i", 1235))
         self.assertNotEqual(kc.canonical_gff(gff_a), kc.canonical_gff(build_gff(fields_c)))
+
+    def test_gff_byte_count_field_indices_and_list_indices(self):
+        def build_list_gff(*, reverse_root_indices: bool = False, child_values: tuple[int, int] = (100, 200)) -> bytes:
+            # Root struct 0 has 2 fields (Alpha, Items list); list holds structs 1 and 2.
+            structs = [
+                (0xFFFFFFFF, 0, 2),
+                (1, 2, 1),
+                (2, 3, 1),
+            ]
+            fields = [
+                (4, 0, 7),               # Alpha = 7
+                (15, 1, 0),              # Items -> list_indices byte offset 0
+                (5, 2, child_values[0]), # child 1 Val
+                (5, 2, child_values[1]), # child 2 Val
+            ]
+            labels = [b"Alpha", b"Items", b"Val"]
+            field_indices_vals = [1, 0] if reverse_root_indices else [0, 1]
+            list_indices_vals = [2, 1, 2]  # count=2, struct_ids=[1, 2]
+
+            structs_blob = b"".join(struct.pack("<III", *s) for s in structs)
+            fields_blob = b"".join(struct.pack("<IIi" if ft == 5 else "<III", ft, li, fv) for ft, li, fv in fields)
+            labels_blob = b"".join(lbl.ljust(16, b"\x00") for lbl in labels)
+            field_indices_blob = struct.pack(f"<{len(field_indices_vals)}I", *field_indices_vals)
+            list_indices_blob = struct.pack(f"<{len(list_indices_vals)}I", *list_indices_vals)
+
+            s_off = 56
+            f_off = s_off + len(structs_blob)
+            l_off = f_off + len(fields_blob)
+            fd_off = l_off + len(labels_blob)
+            fi_off = fd_off
+            li_off = fi_off + len(field_indices_blob)
+
+            hdr = bytearray(b"UTI V3.2")
+            hdr.extend(struct.pack(
+                "<12I",
+                s_off, len(structs),
+                f_off, len(fields),
+                l_off, len(labels),
+                fd_off, 0,
+                fi_off, len(field_indices_blob),
+                li_off, len(list_indices_blob),
+            ))
+            return bytes(hdr) + structs_blob + fields_blob + labels_blob + field_indices_blob + list_indices_blob
+
+        gff_a = build_list_gff(reverse_root_indices=False, child_values=(100, 200))
+        gff_b = build_list_gff(reverse_root_indices=True, child_values=(100, 200))
+        gff_c = build_list_gff(reverse_root_indices=False, child_values=(100, 201))
+
+        self.assertNotEqual(gff_a, gff_b)
+        digest_a = kc.canonical_gff(gff_a)
+        self.assertIsNotNone(digest_a)
+        self.assertEqual(digest_a, kc.canonical_gff(gff_b))
+        self.assertNotEqual(digest_a, kc.canonical_gff(gff_c))
+        self.assertIsNone(kc.canonical_gff(gff_a[:-1]))
 
     def test_erf_and_rim_timestamps_member_order_and_nested_resources(self):
         utc_a = build_gff([("Hp", 5, struct.pack("<i", 10)), ("Tag", 11, struct.pack("<B", 3) + b"FOO")])
