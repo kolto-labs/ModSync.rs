@@ -8,11 +8,11 @@ Use this table to choose a workflow or interpret a check in a PR. For install in
 | --- | --- | --- | --- |
 | Build and lint ModSync | `rust-build.yml` | PR, manual run | Compile the locked CLI and check Rust on Linux and Windows. Also exercises preinstall validation and shared-source resolution. |
 | Test CI tooling | `ci-tooling.yml` | PR, manual run | Test the Python helpers that drive CI and validate GitHub Actions syntax. |
-| Install and compare template guides | `template-install.yml` | same-repository PR, manual run | Install original K1/K2 template guides through CLI and desktop and compare output across both patchers. |
+| Install and compare template guides | `template-install.yml` | same-repository PR, called from `fullrun.yml` (`workflow_call`), manual run | Install original K1/K2 template guides through CLI and desktop and compare output across both patchers. |
 | Run guide installation qualification | `fullrun.yml` | manual run | Choose a pinned retail guide run on the dedicated runner or call the same original-template checks used on PRs. |
 | Build binaries for retail qualification | `production-build.yml` | called from retail qualification, manual run | Produce the exact-commit CLI and desktop binaries consumed by the retail jobs. |
 | Release | `release.yml` | manual run, tag push (`v*.*.*`) | Builds and smoke-tests every packaged target across Linux, Windows, and macOS; optionally publishes a GitHub release and uploads to Nexus Mods when `publish` is true. |
-| Pages and project roadmap | `pages.yml` | site changes on `main`, issue and PR metadata events, schedule, manual run | Deploy the site or refresh the public roadmap from project metadata. |
+| Pages and project roadmap | `pages.yml` | site changes on `main`, issue metadata events, schedule, manual run | Deploy the site or refresh the public roadmap from project metadata. |
 
 ## Checks on older pull requests
 
@@ -56,6 +56,11 @@ fresh game root. The comparison check requires all expected receipts and
 compares the baseline and installed tree hashes. The guide checks rename,
 delete, and duplicate-texture cleanup in a dedicated fixture directory.
 An unpaired texture and the same filename in a nested directory must survive.
+Manual dispatches (or `workflow_call` from `fullrun.yml` with
+`operation=template`) can optionally pass `stock_input_run_id` to admit a
+reviewed `modsync-full-stock-inputs` artifact; that gate is pinned to exact
+`STOCK_CONSUMER` and `STOCK_MANIFEST` digests and fails closed on newer
+commits until a new reviewed bundle is produced and pinned.
 Fork PRs run the separate build and tooling workflows.
 
 ## Run guide installation qualification
@@ -130,7 +135,7 @@ Waits for: `prepare`, `github-release`. Runs when `publish == 'true'` and `nexus
 ## Pages
 
 Pushes that change the site and manual deployment runs validate and publish
-the static site. The separate roadmap job handles issue and PR metadata
+the static site. The separate roadmap job handles issue metadata
 events, the six-hour refresh, and manual runs with `roadmap_only`. It reads
 the default branch and updates the roadmap issue.
 

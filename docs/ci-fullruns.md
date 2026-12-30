@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Build and lint ModSync (`rust-build.yml`) | Every PR or manual run | The locked Rust CLI builds, both feature sets pass Linux and Windows Clippy, and the validator and shared-source checks pass. |
 | Test CI tooling (`ci-tooling.yml`) | Every PR or manual run | The Python CI helpers pass their test suite and Actionlint accepts the workflow files. |
-| Install and compare template guides (`template-install.yml`) | Same-repository PRs or manual run | CLI and desktop installs on each selected original Odyssey template agree across OdyPatcher and HoloPatcher. |
+| Install and compare template guides (`template-install.yml`) | Same-repository PRs, called from `fullrun.yml` (`workflow_call`), or manual run | CLI and desktop installs on each selected original Odyssey template agree across OdyPatcher and HoloPatcher. |
 
 Each workflow checks out the exact PR head. Template installs use fresh roots
 from the pinned `kq` revision. Every app and patcher combination has its own
@@ -49,12 +49,19 @@ The retail qualification workflow verifies those inputs separately.
 ## Run original templates from fullrun
 
 Open **Run guide installation qualification** (`fullrun.yml`) and choose
-`operation=template` with `game=both`, `k1`, or `k2`. This runs the same
-template comparison as the PR check. It installs the pinned `kq-cli` through
-Cargo with `--locked`, generates each selected game root on a GitHub-hosted
-runner, and compares all four app and patcher combinations per game. It needs
-no SteamCMD, retail game files, or dedicated retail runner. The retail profile,
-guide revision, and application mode inputs apply to `full` and `install`.
+`operation=template` with `game=both`, `k1`, or `k2`. This calls
+`template-install.yml` via `workflow_call` and runs the same template
+comparison as the PR check. It installs the pinned `kq-cli` through Cargo with
+`--locked`, generates each selected game root on a GitHub-hosted runner, and
+compares all four app and patcher combinations per game. It needs no SteamCMD,
+retail game files, or dedicated retail runner. The optional
+`stock_input_run_id` input is forwarded to `template-install.yml` for reviewed
+full-stock template bundles; its admission gate pins exact `STOCK_CONSUMER` and
+`STOCK_MANIFEST` digests (currently bound to consumer commit
+`6a2857f9a5c81bcbf850335a8b33090265a407cf`) and fails closed on newer `main`
+commits until a new reviewed bundle is generated and pinned. The retail
+profile, guide revision, and application mode inputs apply to `full` and
+`install`.
 
 ## Retail guides
 
