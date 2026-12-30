@@ -20,8 +20,8 @@ Either:
 
 The workflow then:
 
-1. checks that the version is three numbers (and, when publishing, that no release or mismatched tag with that name exists yet),
-2. builds and smoke-tests every target in `packaging/targets.json` in its `package` matrix job,
+1. checks that the version is three decimal components from 0 to 65535 (and, when publishing, that no release or mismatched tag with that name exists yet),
+2. builds and smoke-tests every target in `packaging/targets.json`, requiring the packaged executable to report the requested version,
 3. when `publish` is true, creates the tag and a GitHub release with the packages, their receipts, and a `SHA256SUMS.txt` (releases are marked as pre-releases by default, since the packages remain unsigned and `nativeAcceptance` is unverified), and
 4. when `publish` is true, uploads to Nexus Mods if configured (see below).
 

@@ -886,13 +886,13 @@ impl NexusClient {
             .client
             .get(url)
             .header("Application-Name", "ModSync")
-            .header("Application-Version", env!("CARGO_PKG_VERSION"))
+            .header("Application-Version", env!("MODSYNC_VERSION"))
             .header(reqwest::header::ACCEPT, "application/json")
             .header(
                 reqwest::header::USER_AGENT,
                 concat!(
                     "ModSync/",
-                    env!("CARGO_PKG_VERSION"),
+                    env!("MODSYNC_VERSION"),
                     " (https://github.com/bodencrouch/ModSync.rs)"
                 ),
             );

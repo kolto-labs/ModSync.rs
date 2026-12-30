@@ -1613,6 +1613,13 @@ impl Controller {
                         {
                             self.policy = None;
                             self.paused = None;
+                            let mut snapshot = self.snapshot.lock().unwrap();
+                            if snapshot.state == State::Paused {
+                                snapshot.state = State::Queued;
+                                snapshot.identity = None;
+                                snapshot.reason = None;
+                            }
+                            drop(snapshot);
                             self.transport_retry_at = None;
                             self.interrupted.store(false, Ordering::Release);
                             force_schedule = true;
@@ -1639,6 +1646,13 @@ impl Controller {
                         });
                         if result.is_ok() {
                             self.paused = None;
+                            let mut snapshot = self.snapshot.lock().unwrap();
+                            if snapshot.state == State::Paused {
+                                snapshot.state = State::Queued;
+                                snapshot.identity = None;
+                                snapshot.reason = None;
+                            }
+                            drop(snapshot);
                             self.interrupted.store(false, Ordering::Release);
                             force_schedule = true;
                         }
