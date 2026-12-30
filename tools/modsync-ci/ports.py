@@ -4,6 +4,7 @@
 import argparse
 from contextlib import nullcontext
 from cache import link_key
+import ci_runtime_helpers
 import gui_diag
 import live_output
 from fullrun_contract import require_gui_phases
@@ -650,24 +651,9 @@ def baseline_applicability(*args, **kwargs):
 
 def execute_runner_arguments(private, converted, report, force=False):
     """Create one private execution prefix without changing the native Patcher backend."""
-    vendors = [component for component in converted_components(converted)
-               if component.get("VendorInstallerBinding")]
-    if not vendors and not force:
-        return []
-    programs = {name: shutil.which(name) for name in ("Xvfb", "wine", "wineserver")}
-    if not all(programs.values()):
-        raise Blocked("reviewed_vendor_requires_installed_wine_and_xvfb")
-    programs = {name: str(Path(path).resolve(strict=True)) for name, path in programs.items()}
-    requests = private / "windows-execute"
-    requests.mkdir(mode=0o700)
-    prefix = requests / "wine-prefix"
-    prefix.mkdir(mode=0o700)
-    report["windows_execute_runner"] = {
-        "backend": "Wine/Xvfb", "configured": True,
-        "components": [component["Guid"] for component in vendors]}
-    return ["--execute-request-dir", str(requests), "--execute-xvfb", programs["Xvfb"],
-            "--execute-wine", programs["wine"], "--execute-wineserver", programs["wineserver"],
-            "--execute-wine-prefix", str(prefix)]
+    return ci_runtime_helpers.provision_execute_runner_arguments(
+        private, converted_components(converted), report,
+        force=force, which=shutil.which, error_cls=Blocked)
 
 
 def load_archive_aliases(game, path=None):
@@ -879,15 +865,7 @@ def converted_components(converted):
 
 
 def strip_ocr_path_prefix(value):
-    text = " ".join(str(value).split())
-    component = text
-    for separator in re.finditer(r":\s+", text):
-        prefix = text[:separator.start()]
-        if re.search(r"/|\\\\|\.\s*modsync|(?:^|\s)[A-Za-z]\s*:", prefix, re.IGNORECASE):
-            candidate = text[separator.end():].strip()
-            if candidate:
-                component = candidate
-    return component
+    return ci_runtime_helpers.strip_ocr_path_prefix(value)
 
 
 def normalized_component_name(value):
@@ -2849,11 +2827,7 @@ def consume_verified_build(fd, source, mode, private, report):
 
 def gui_diag_runner_arguments(args):
     # Share the production driver's canonical path and complete-runner checks.
-    import gui_rust
-    try:
-        return gui_rust.execute_runner_arguments(args)
-    except gui_rust.Blocked as error:
-        raise Blocked(str(error)) from error
+    return ci_runtime_helpers.validate_execute_runner_arguments(args, error_cls=Blocked)
 
 
 def selected_patcher_arguments(args):

@@ -31,17 +31,18 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
 import zipfile
+import ci_runtime_helpers
 import original_guide_inputs
 
 
 MEGA_FRAGMENT_ROOT = "/modsync-fragment/"
-ARCHIVE = re.compile(r"\.(zip|7z|rar)$", re.I)
+ARCHIVE = ci_runtime_helpers.ARCHIVE_EXTENSION_PATTERN
 LINK = re.compile(r'\[[^\]]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)|<((?:https?)://[^>]+)>|^\s*\[[^\]]+\]:\s*(\S+)', re.M)
 HTTP = build_opener(HTTPCookieProcessor(CookieJar()))
 DISK_RESERVE_BYTES = 3 * 1024 ** 3
 MIN_TOOL_ARCHIVE_BYTES = 64
-LOOSE = "file"
-LOOSE_SUFFIX = re.compile(r"\.[A-Za-z0-9]{1,8}$")
+LOOSE = ci_runtime_helpers.LOOSE_EXTENSION_KIND
+LOOSE_SUFFIX = ci_runtime_helpers.LOOSE_SUFFIX_PATTERN
 HTML_REJECTED = "not a supported archive (HTML and unknown payloads rejected)"
 TOOL_PROVIDERS = ("mega", "google-drive")
 PINS_PATH = Path(__file__).with_name("seed_pins.json")
@@ -1119,25 +1120,13 @@ def objects_match_selection(item, entry, path=None):
 
 
 def safe_archive_name(value, extension):
-    if not isinstance(value, str):
-        return None
-    loose = extension == LOOSE
-    name = unicodedata.normalize("NFC", value).replace("\\", "/").rsplit("/", 1)[-1]
-    name = "".join(character if character.isalnum() or character in " ._-()[]+" else "_"
-                   for character in name).strip(" .")
-    if not name or len(name.encode("utf-8")) > 240:
-        return None
-    if loose and (ARCHIVE.search(name) or not LOOSE_SUFFIX.search(name)):
-        return None
-    if not loose and not ARCHIVE.search(name):
-        return None
-    stem, suffix = name.rsplit(".", 1)
-    if not stem.strip(" ._") or (not loose and suffix.lower() != extension):
-        return None
-    if stem.split(".", 1)[0].upper() in {"CON", "PRN", "AUX", "NUL", *(
-            prefix + str(number) for prefix in ("COM", "LPT") for number in range(1, 10))}:
-        name = "_" + name
-    return name
+    return ci_runtime_helpers.sanitize_archive_name(
+        value,
+        extension,
+        loose_kind=LOOSE,
+        archive_pattern=ARCHIVE,
+        loose_suffix_pattern=LOOSE_SUFFIX,
+    )
 
 
 def disposition_name(disposition, extension):
